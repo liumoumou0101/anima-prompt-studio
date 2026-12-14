@@ -75,10 +75,10 @@
           0
         ],
         "seed": 0,
-        "steps": 35,
-        "cfg": 4.5,
-        "sampler_name": "euler",
-        "scheduler": "normal",
+        "steps": 30,
+        "cfg": 4.0,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
         "denoise": 1
       }
     },

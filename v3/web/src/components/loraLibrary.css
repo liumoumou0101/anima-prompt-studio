@@ -67,3 +67,26 @@
 @media(pointer:coarse) {
   .lora-resources .lora-card-actions button {min-height:40px;min-width:36px}
 }
+.lora-header-top {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem}
+.lora-tabs {display:inline-flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:7px;background:var(--input-bg)}
+.lora-tabs button {min-height:32px;padding:4px 12px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted)}
+.lora-tabs button.is-active {background:var(--panel);border-color:var(--line-bright);color:var(--text);font-weight:600}
+.lora-preset-toolbar {margin-bottom:2px}
+.lora-preset-picker,.lora-save-preset {gap:8px}
+.lora-preset-option {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--input-bg)}
+.lora-preset-option:not(:has(.lora-preset-thumb)) {grid-template-columns:minmax(0,1fr) auto}
+.lora-preset-thumb {width:44px;height:44px;object-fit:cover;border-radius:4px;border:1px solid var(--line)}
+.lora-preset-meta {display:grid;gap:3px;min-width:0}
+.lora-preset-option-actions {display:flex;flex-direction:column;gap:4px}
+.lora-preset-option-actions button {min-height:28px;padding:3px 8px;font-size:12px}
+.lora-preset-tags {display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+.lora-preset-tags span {padding:2px 7px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--soft);background:var(--panel)}
+.lora-preset-tags span.is-missing {border-color:var(--danger,#c84b4b);color:var(--danger,#e06c6c)}
+.lora-preset-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:1rem}
+.lora-preset-card {display:grid;gap:.65rem;align-content:start}
+.lora-preset-card-cover {width:100%;max-height:220px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}
+.lora-preset-card-body {display:grid;gap:.5rem}
+.lora-preset-notes {font-size:13px;color:var(--muted)}
+.lora-preset-edit-list {display:grid;gap:6px}
+.lora-preset-edit-row {display:grid;grid-template-columns:minmax(0,1fr) 5.5rem auto;gap:6px;align-items:center}
+.lora-import-panel {display:grid;gap:.6rem}

@@ -29,6 +29,17 @@ export function modelProfileChoices(modelProfiles?: ModelProfileOption[]) {
     .map((item) => ({id: item.id, label: item.display_name}));
 }
 
+export function allModelProfileChoices(modelProfiles?: ModelProfileOption[]) {
+  const defaults: ModelProfileOption[] = [
+    ...BUILT_IN_MODEL_PROFILES,
+    {id: MOSS_IMAGE_MODEL, display_name: "MOSS Image SFT INT8", variant: "community", family: "moss"},
+  ];
+  const source = modelProfiles?.length ? modelProfiles : defaults;
+  const expanded = source.flatMap(item => item.id === LEGACY_AESTHETIC ? BUILT_IN_MODEL_PROFILES.filter(p => p.variant === "aesthetic") : [item]);
+  return expanded.filter((item, index, items) => items.findIndex(p => p.id === item.id) === index)
+    .map((item) => ({id: item.id, label: item.display_name}));
+}
+
 export function resolveLegacyAesthetic(model: string, settings: WorkbenchGenerationSettings, targets: GenerationTarget[]) {
   if (model !== LEGACY_AESTHETIC) return;
   const workflow = settings.creation_configuration?.workflow.id ?? settings.workflow_profile_id;

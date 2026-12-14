@@ -131,8 +131,8 @@ async def test_connection() -> dict[str, object]:
         result = await asyncio.wait_for(LLMService.complete(
             messages=[{"role": "system", "content": (
                 'Verify workbench JSON support. Return only this JSON shape, not plain OK: '
-                '{"layer_updates":{},"positive":"1girl, blue coat","negative":"","warnings":[]}. '
-                'positive and negative must be strings; no extra fields or explanation.')},
+                '{"positive":"1girl, blue coat","negative":"","summary":"已整理英文提示词"}. '
+                'positive and negative must be strings; no extra explanation outside JSON.')},
                       {"role": "user", "content": "Compile a girl wearing a blue coat using that JSON shape. Do not reply just OK."}],
             task="rewrite", timeout_s=30,
         ), timeout=30)

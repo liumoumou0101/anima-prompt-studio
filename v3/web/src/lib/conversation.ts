@@ -5,7 +5,12 @@ import type {SceneChoice, SceneDesign} from "./sceneDesign";
 import type {ArtistPresetPlacement, ArtistPresetSnapshot} from "./artistPresetApplication";
 
 export type LayerName = "subject" | "style" | "lighting" | "composition" | "exclusions";
-export type Mode = "faithful" | "expand";
+export type Mode = "creative" | "faithful" | "precise_edit" | "expand";
+export type CanonicalMode = "creative" | "faithful" | "precise_edit";
+export function normalizeMode(mode?: string | null): CanonicalMode {
+  if (mode === "faithful" || mode === "precise_edit") return mode;
+  return "creative";
+}
 export const layerLabels: Record<LayerName, string> = {subject: "主体", style: "风格", lighting: "光影", composition: "构图", exclusions: "排除"};
 export interface RequirementLayers {
   subject: {text: string; locked: boolean; character_tags?: string[]; series_tags?: string[]; general_tags?: string[]};
@@ -17,7 +22,7 @@ export interface RequirementLayers {
 export interface PromptLock {target: "positive" | "negative"; text: string}
 export interface RequirementsEdit {layers: RequirementLayers; loras: RequirementLora[]; prompt_locks?: PromptLock[]}
 export interface CompiledPrompt {positive: string; negative: string; compiled_token: string; source: "llm" | "user"; requirements_synced?: boolean}
-export interface ConversationEvent {id: string; delta: string; changed_layers: LayerName[]; warnings: string[]; created_at: string; before_revision?: number; after_revision?: number}
+export interface ConversationEvent {id: string; delta: string; changed_layers: LayerName[]; warnings: string[]; summary?: string; created_at: string; before_revision?: number; after_revision?: number}
 export interface ConversationRecord extends WorkspaceRecord {
   draft: WorkspaceRecord["draft"] & {
     mode: Mode; requirements: (RequirementsEdit & {contract: string; revision: number}) | null;
@@ -38,7 +43,7 @@ export interface LocalConversation {
   positive: string; negative: string; model: string; settings: WorkbenchGenerationSettings;
 }
 export function localFromRecord(record: ConversationRecord): LocalConversation {
-  return {baseRevision: record.revision, delta: "", requirements: editableRequirements(record), mode: record.draft.mode,
+  return {baseRevision: record.revision, delta: "", requirements: editableRequirements(record), mode: normalizeMode(record.draft.mode),
     positive: record.draft.compiled?.positive || "", negative: record.draft.compiled?.negative || "",
     model: record.draft.model_profile, settings: record.draft.generation_settings || defaultGenerationSettings(),
     workflowSnapshotRunId: record.draft.generation_source?.run_id || null};

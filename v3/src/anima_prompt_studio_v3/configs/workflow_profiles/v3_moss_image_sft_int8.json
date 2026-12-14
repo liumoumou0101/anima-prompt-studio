@@ -46,10 +46,10 @@
           0
         ],
         "seed": 0,
-        "steps": 25,
-        "cfg": 2.5,
-        "sampler_name": "er_sde",
-        "scheduler": "simple",
+        "steps": 30,
+        "cfg": 3.0,
+        "sampler_name": "euler",
+        "scheduler": "sgm_uniform",
         "denoise": 1.0
       },
       "_meta": {
@@ -203,5 +203,5 @@
     "vae": "flux2-vae_small.safetensors"
   },
   "source_path": "packaged://moss/v3_moss_image_sft_int8",
-  "notes": "25 步、CFG 2.5、er_sde + simple；1024×1024，宽高为 16 的倍数。原生 shift 5，不额外覆盖，无自动扩写。"
+  "notes": "30 步、CFG 3.0、euler + sgm_uniform；1024×1024，宽高为 16 的倍数。原生 shift 5，不额外覆盖，无自动扩写；另提供官方 50 步精绘与 25 步快速配方。"
 }

@@ -12,6 +12,8 @@ def test_basic_declaration_has_only_declared_bindings_and_exact_seed():
     profile = next(p for p in packaged_workflow_profiles() if p.id == "v3_base_v1")
     schema = build_workflow_parameter_schema(profile)
     assert {f["key"] for f in schema["fields"]} == {"width","height","steps","cfg","sampler","scheduler","seed","batch_size"}
+    seed_field = next(f for f in schema["fields"] if f["key"] == "seed")
+    assert seed_field["default"] == "-1"
     result = resolve_workflow_parameters(schema, {"steps":22,"seed":"9223372036854775807"})
     assert result["values"]["seed"] == "9223372036854775807"
     assert result["values"]["steps"] == 22

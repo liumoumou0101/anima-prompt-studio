@@ -22,6 +22,7 @@ import {ArtistPresetsPage} from "./pages/ArtistPresetsPage";
 import {ArtistDetailPage} from "./pages/ArtistDetailPage";
 import {PersonalTagsPage} from "./pages/PersonalTagsPage";
 import {LoraLibraryPage} from "./pages/LoraLibraryPage";
+import {NovelStudioPage} from "./pages/NovelStudioPage";
 
 export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
@@ -91,6 +92,7 @@ export default function App() {
           <Route path="workbench" element={<ConversationWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="workbench/conversation" element={<ConversationWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="moss" element={<MossWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
+          <Route path="novel" element={<NovelStudioPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="direct" element={<DirectWorkbenchEntry />} />
           <Route path="tags" element={<TagSearchPage />} />
           <Route path="personal-tags" element={<PersonalTagsPage />} />

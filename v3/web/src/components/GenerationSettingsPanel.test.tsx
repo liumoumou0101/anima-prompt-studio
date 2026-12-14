@@ -5,7 +5,7 @@ import {GenerationSettingsPanel} from "./GenerationSettingsPanel";
 import {configurationFromSettings,configurationToGenerationPayload,resolveConfiguration} from "../lib/creationConfiguration";
 import {defaultGenerationSettings} from "../lib/generationSettings";
 import {basicWorkflowSchema} from "../lib/workflowParameterSchema";
-import type {GenerationRecipe, RequirementLora} from "../lib/types";
+import type {CreationConfiguration, GenerationRecipe, RequirementLora} from "../lib/types";
 function confirmParameters() {fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));}
 function Harness({model="anima"}:{model?:string}) {
   const [configuration,setConfiguration] = useState(configurationFromSettings(defaultGenerationSettings(),model));
@@ -323,4 +323,103 @@ it("resynchronizes the recipe picker on model or workflow change without applyin
   expect(screen.getByLabelText("推荐配方")).toHaveValue("turbo");
   expect(screen.getByRole("list",{name:"配方改变项"})).toHaveTextContent("Steps：35 → 10");
   expect(onChange).not.toHaveBeenCalled();
+});
+
+it("applies edits immediately without a confirm button when commitMode is immediate",()=>{
+  const onChange=vi.fn();
+  const onPendingChange=vi.fn();
+  function ImmediateHarness() {
+    const [configuration,setConfiguration]=useState(()=>configurationFromSettings(defaultGenerationSettings(),"anima"));
+    return <GenerationSettingsPanel commitMode="immediate" configuration={configuration} schema={basicWorkflowSchema("flow")}
+      onChange={(next,action)=>{onChange(next,action);setConfiguration(next);}} onPendingChange={onPendingChange}/>;
+  }
+  render(<ImmediateHarness/>);
+  expect(screen.queryByRole("button",{name:"确认应用参数"})).not.toBeInTheDocument();
+  expect(screen.getByText("修改即时生效")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Steps"),{target:{value:"28"}});
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(onChange.mock.calls[0][0]).toMatchObject({parameterOverrides:{steps:28}});
+  fireEvent.change(screen.getByLabelText("种子模式"),{target:{value:"fixed"}});
+  expect(screen.getByLabelText("Seed")).toHaveAttribute("aria-invalid","true");
+  expect(onPendingChange).toHaveBeenLastCalledWith(true);
+});
+
+it("resets all carried image parameters and fixed seed back to workflow defaults in one click while preserving LoRAs",()=>{
+  const lora:RequirementLora={logical_id:"l1",file_name:"style.safetensors",weight:0.8,trigger_words:["ink"],required:true,source:{kind:"user"}};
+  const schema=basicWorkflowSchema("v3_base_v1","rev-1");
+  schema.fields=schema.fields.map(field=>field.key==="steps"?{...field,default:30}:field.key==="cfg"?{...field,default:4}:field.key==="sampler"?{...field,default:"er_sde"}:field.key==="scheduler"?{...field,default:"simple"}:field);
+  const recipes=[
+    {id:"stable_baseline",display_name:"稳定基线",parameters:{steps:30,cfg:4,sampler:"er_sde",scheduler:"simple"}},
+    {id:"detail_study",display_name:"细节实验",parameters:{steps:40,cfg:4.5,sampler:"euler",scheduler:"normal"}},
+  ] as GenerationRecipe[];
+  const initial: CreationConfiguration = {
+    modelProfile:"anima_base_v1",
+    workflow:{id:"v3_base_v1",revision:"rev-1"},
+    baseRecipeId:"detail_study",
+    recipeValues:{width:768,height:1024,steps:40,cfg:4.5,sampler:"euler",scheduler:"normal",seed:"-1",batch_size:2},
+    parameterOverrides:{width:768,height:1024,steps:42,cfg:5.5,seed:"123456789",batch_size:2},
+    resourceRequirements:[lora],
+    seedMode:"fixed" as const,
+  };
+  function ImmediateResetHarness() {
+    const [configuration,setConfiguration]=useState(initial);
+    return <><GenerationSettingsPanel commitMode="immediate" configuration={configuration} schema={schema} recipes={recipes} defaultRecipeId="stable_baseline" onChange={setConfiguration}/><output aria-label="当前配置">{JSON.stringify(configuration)}</output></>;
+  }
+  render(<ImmediateResetHarness/>);
+  const resetBtn=screen.getByRole("button",{name:"还原默认参数"});
+  expect(resetBtn).toBeEnabled();
+  fireEvent.click(resetBtn);
+  expect(screen.getByLabelText("宽度")).toHaveValue("896");
+  expect(screen.getByLabelText("高度")).toHaveValue("1152");
+  expect(screen.getByLabelText("Steps")).toHaveValue("30");
+  expect(screen.getByLabelText("CFG")).toHaveValue("4");
+  expect(screen.getByLabelText("Sampler")).toHaveValue("er_sde");
+  expect(screen.getByLabelText("Scheduler")).toHaveValue("simple");
+  expect(screen.getByLabelText("张数")).toHaveValue("1");
+  expect(screen.getByLabelText("Seed")).toHaveValue("-1");
+  expect(screen.getByLabelText("种子模式")).toHaveValue("random");
+  expect(JSON.parse(screen.getByLabelText("当前配置").textContent!)).toMatchObject({
+    baseRecipeId:"stable_baseline",
+    parameterOverrides:{},
+    seedMode:"random",
+    resourceRequirements:[lora],
+  });
+  expect(screen.getByRole("button",{name:"还原默认参数"})).toBeDisabled();
+});
+
+it("stages full reset to defaults in manual commit mode until confirmed",()=>{
+  const onChange=vi.fn();
+  const configuration={
+    ...configurationFromSettings({...defaultGenerationSettings(),width:1024,height:1024,steps:45,seed:999},"moss_image_sft_int8"),
+    seedMode:"fixed" as const,
+    parameterOverrides:{width:768,height:768,steps:45,seed:"999"},
+  };
+  const schema=basicWorkflowSchema("v3_moss_image_sft_int8","rev-m");
+  schema.fields=schema.fields.map(field=>field.key==="width"||field.key==="height"?{...field,default:1024}:field.key==="steps"?{...field,default:30}:field.key==="cfg"?{...field,default:3}:field.key==="sampler"?{...field,default:"euler"}:field.key==="scheduler"?{...field,default:"sgm_uniform"}:field);
+  const recipes=[{id:"moss_baseline",display_name:"MOSS 中文基线",parameters:{steps:30,cfg:3,sampler:"euler",scheduler:"sgm_uniform"}}] as GenerationRecipe[];
+  render(<GenerationSettingsPanel configuration={configuration} schema={schema} recipes={recipes} defaultRecipeId="moss_baseline" onChange={onChange}/>);
+  fireEvent.click(screen.getByRole("button",{name:"还原默认参数"}));
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Steps")).toHaveValue("30");
+  expect(screen.getByLabelText("Seed")).toHaveValue("-1");
+  confirmParameters();
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(onChange.mock.calls[0][0]).toMatchObject({
+    baseRecipeId:"moss_baseline",
+    parameterOverrides:{},
+    seedMode:"random",
+    recipeValues:{width:1024,height:1024,steps:30,cfg:3,sampler:"euler",scheduler:"sgm_uniform",seed:"-1",batch_size:1},
+  });
+});
+
+it("renders Sampler and Scheduler as full select dropdowns showing all options simultaneously",()=>{
+  render(<Harness/>);
+  const sampler = screen.getByLabelText("Sampler");
+  const scheduler = screen.getByLabelText("Scheduler");
+  expect(sampler.tagName).toBe("SELECT");
+  expect(scheduler.tagName).toBe("SELECT");
+  const samplerOptions = Array.from(sampler.querySelectorAll("option")).map(o=>o.value);
+  const schedulerOptions = Array.from(scheduler.querySelectorAll("option")).map(o=>o.value);
+  expect(samplerOptions).toEqual(expect.arrayContaining(["euler", "euler_ancestral", "er_sde", "dpmpp_2m_sde_gpu", "res_multistep"]));
+  expect(schedulerOptions).toEqual(expect.arrayContaining(["simple", "normal", "sgm_uniform", "beta", "karras"]));
 });

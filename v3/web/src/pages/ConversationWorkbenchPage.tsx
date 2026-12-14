@@ -25,16 +25,16 @@ import {ManualIdentityTags} from "../components/ManualIdentityTags";
 import {GenerationAssessment} from "../components/GenerationAssessment";
 import {loadGallery} from "../lib/galleryStore";
 import type {GalleryAsset} from "../lib/types";
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {Link, useNavigate, useSearchParams} from "react-router-dom";
 import {isAnimaModel, workbenchPathForModel, workspaceUrl} from "../lib/workbenchRoute";
-import {ChatCircleDots, Check, Copy, GearSix, ImageSquare, PaperPlaneRight, Plus, SlidersHorizontal, Sparkle} from "@phosphor-icons/react";
+import {ArrowsOutSimple, Check, Copy, GearSix, PaperPlaneRight, Question, SlidersHorizontal, Sparkle, X} from "@phosphor-icons/react";
 import {apiRequest, ApiClientError} from "../lib/api";
 import {seedInput, validSeed, changeGenerationModel, defaultGenerationSettings, inactiveModelConfigurations} from "../lib/generationSettings";
 import {defaultTarget, targetReady, targetLabel, targetDescription} from "../lib/workflowTargets";
 import {modelProfileChoices, LEGACY_AESTHETIC, resolveLegacyAesthetic} from "../lib/modelProfiles";
 import {negativeGuidance, appendNegative} from "../lib/negativeGuidance";
-import {cleanRequirements, editableRequirements, emptyRequirements, hasUncompiledInputs, hasUnsavedInputs, layerLabels, normalizeIdentityTags} from "../lib/conversation";
+import {cleanRequirements, editableRequirements, emptyRequirements, hasUncompiledInputs, hasUnsavedInputs, layerLabels, normalizeIdentityTags, normalizeMode} from "../lib/conversation";
 import {applySelectedContent, consumeTransfer, readTransfer, undoSelectedContent, type ContentTransfer, type SelectedContent} from "../lib/contentTransfer";
 import "./conversationWorkbench.css";
 import {ConversationStudioView} from "../components/ConversationStudioView";
@@ -48,11 +48,9 @@ import {type WorkbenchHistoryVersion, canRestoreRun, notifyEditorHistoryChanged}
 import {LlmSettingsPanel} from "../components/LlmSettingsPanel";
 import {useWorkbenchThinking} from "../lib/useWorkbenchThinking";
 import {ConversationReview, PromptChanges, isPromptPreview, type ConversationProposal} from "../components/ConversationReview";
-import {ConversationVersions} from "../components/ConversationVersions";
 import {PromptLocks} from "../components/PromptLocks";
-import {GenerationComparison} from "../components/GenerationComparison";
 import {ConversationDraftRecovery} from "../components/ConversationDraftRecovery";
-import {getConversationTabId,getConversationRecoveryDocumentIds,readConversationDraft, saveConversationDraft, initializeConversationTab, recoverConversationPending, saveConversationPending, clearConversationPending, recoverConversationBranch, saveConversationBranch, clearConversationBranch, preserveConversationDraft, readConversationDraftCandidate, ConversationRequestSettledError, type ConversationDraftCandidate} from "../lib/conversationDrafts";
+import {getConversationTabId,getConversationRecoveryDocumentIds,readConversationDraft, saveConversationDraft, initializeConversationTab, recoverConversationPending, saveConversationPending, clearConversationPending, discardBrokenConversationPending, recoverConversationBranch, saveConversationBranch, clearConversationBranch, preserveConversationDraft, readConversationDraftCandidate, ConversationRequestSettledError, type ConversationDraftCandidate} from "../lib/conversationDrafts";
 import {mergeConversation, resolveConversationConflicts} from "../lib/conversationMerge";
 import {migrateWorkflowSnapshot, reconcileWorkflowSnapshot} from "../lib/conversationSnapshot";
 import {LoraMappingPanel, type ResourceIdentity} from "./LoraMappingPanel";
@@ -85,9 +83,15 @@ function read<T>(key: string): T | null {try {return JSON.parse(localStorage.get
 function write(key: string, value: unknown) {try {localStorage.setItem(key, JSON.stringify(value));} catch { /* Server remains authoritative. */ }}
 function remove(key: string) {try {localStorage.removeItem(key);} catch { /* Best effort. */ }}
 function localFrom(record: ConversationRecord): LocalConversation {
-  return reconcileArtistPresetCompiled({baseRevision: record.revision, delta: "", requirements: editableRequirements(record), mode: record.draft.mode,
+  return reconcileArtistPresetCompiled({baseRevision: record.revision, delta: "", requirements: editableRequirements(record), mode: normalizeMode(record.draft.mode),
     positive: record.draft.compiled?.positive || "", negative: record.draft.compiled?.negative || "",
     model: record.draft.model_profile, settings: record.draft.generation_settings || defaultGenerationSettings(), workflowSnapshotRunId: record.draft.generation_source?.run_id || null});
+}
+function compactLineBreaks(text: string): string {
+  return text.replace(/\r\n?/g, "\n").split("\n").map(line => line.trim()).filter(Boolean).join("\n");
+}
+function flattenLineBreaks(text: string): string {
+  return text.replace(/\r\n?/g, "\n").split("\n").map(line => line.trim()).filter(Boolean).join(" ");
 }
 function hasSavedWorkflowSnapshot(value:LocalConversation,configuration:CreationConfiguration,schema:WorkflowParameterSchema) {
   return Boolean(value.workflowSnapshotRunId && value.settings.parameter_schema
@@ -139,8 +143,6 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   const [lastChange, setLastChange] = useState<{before: LocalConversation; after: LocalConversation; label: string} | null>(null);
   const base = useRef<LocalConversation | null>(null);
   const [storageWarning, setStorageWarning] = useState("");
-  const [invalidDraftRaw, setInvalidDraftRaw] = useState("");
-  const draftPersistenceBlocked = useRef<string | null>(null);
   const [notice, setNotice] = useState("");
   const [proposal, setProposal] = useState<ConversationProposal | null>(null);
   const [conflictChoices, setConflictChoices] = useState<Record<string, "local" | "remote">>({});
@@ -168,23 +170,39 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   const [retryTurn, setRetryTurn] = useState(false);
   const [retryTask, setRetryTask] = useState<"rewrite" | "sync_requirements" | "bold_rewrite">("rewrite");
   const [showLlmSettings, setShowLlmSettings] = useState(false);
+  const [showDeltaModal, setShowDeltaModal] = useState(false);
+  const [showDeltaRefPrompt, setShowDeltaRefPrompt] = useState(false);
+  const [showChangeModal, setShowChangeModal] = useState(false);
+  const deltaRef = useRef<HTMLTextAreaElement>(null);
   const thinking = useWorkbenchThinking();
   const [llmSettingsBusy, setLlmSettingsBusy] = useState(false);
   const [adviceBusy, setAdviceBusy] = useState(false);
   const llmUnavailableReason = thinking.unavailableReason || (llmSettingsBusy ? "正在保存或测试 LLM 配置…" : "");
   const llmContextKey = JSON.stringify([thinking.current?.service, thinking.current?.model, thinking.enabled]);
-  const [inspectorTab, setInspectorTab] = useState<"prompt" | "requirements" | "settings">("prompt");
   const [parameterRequestKey, setParameterRequestKey] = useState(0);
   const [parameterEditsPending, setParameterEditsPending] = useState(false);
   useEffect(() => {
-    if (inspectorTab !== "settings") return;
-    const frame = window.requestAnimationFrame(() => {
-      document.getElementById("panel-settings")?.scrollIntoView?.({block: "start", behavior: "instant"});
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [inspectorTab]);
+    if (!showLlmSettings && !showDeltaModal && !showChangeModal) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (showDeltaModal) setShowDeltaModal(false);
+        else if (showChangeModal) setShowChangeModal(false);
+        else setShowLlmSettings(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showLlmSettings, showDeltaModal, showChangeModal]);
+  useLayoutEffect(() => {
+    const element = deltaRef.current;
+    if (!element) return;
+    element.style.height = "auto";
+    const nextHeight = Math.max(58, Math.min(240, element.scrollHeight));
+    element.style.height = `${nextHeight}px`;
+  }, [local?.delta]);
   const [idea, setIdea] = useState("");
-  const [initialMode, setInitialMode] = useState<LocalConversation["mode"]>("faithful");
+  const [initialMode, setInitialMode] = useState<LocalConversation["mode"]>("creative");
   const [copied, setCopied] = useState("");
   const [conflict, setConflict] = useState(false);
   const [pending, setPendingState] = useState<Pending | null>(null);
@@ -222,11 +240,9 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
 
   function persistDraft(id: string, value: LocalConversation, original = base.current) {
     const journal=editorHistory.journal.current?.workspaceId===id?editorHistory.journal.current:undefined;
-    const result = draftPersistenceBlocked.current === id
-      ? {ok:false,warning:"原始草稿恢复记录已保留；请导出损坏记录并保存当前版本。本机持久副本继续保留编辑。"}
-      : saveConversationDraft(id, value, original,undefined,journal);
+    const result = saveConversationDraft(id, value, original, undefined, journal);
     setStorageWarning(result.warning || "");
-    if(journal&&typeof indexedDB!=="undefined")void saveEditorBundle({schemaVersion:1,workspaceId:id,documentId:getConversationTabId(),local:value,base:original,journal:structuredClone(journal),savedAt:Date.now()}).catch(()=>{if(mounted.current)setStorageWarning("编辑已保留在浏览器恢复副本中；IndexedDB 写入失败，请保留本页并导出重要内容。");});
+    if(journal&&typeof indexedDB!=="undefined")void saveEditorBundle({schemaVersion:1,workspaceId:id,documentId:getConversationTabId(),local:value,base:original,journal:structuredClone(journal),savedAt:Date.now()}).catch(()=>{/* IndexedDB is optional undo persistence; never warn or block. */});
     if(result.ok&&journal?.outbox.length){if(checkpointTimer.current)clearTimeout(checkpointTimer.current);checkpointTimer.current=setTimeout(()=>void syncCheckpoints(id),850);}
     return result.ok;
   }
@@ -254,20 +270,17 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     if (!isAnimaModel(latest.local.model,modelProfiles)) {
       setError("所选草稿属于其他工作台，已保留在本地备份中。"); return false;
     }
-    const preserved = preserveConversationDraft(record.id, local, base.current);
-    if (!preserved.ok) {setError(preserved.warning || "无法备份当前编辑，尚未恢复草稿。"); return false;}
+    preserveConversationDraft(record.id, local, base.current);
     const recovered = migrateWorkflowSnapshot(structuredClone(latest.local), record);
     const value = latest.kind === "snapshot" ? {...recovered, baseRevision: record.revision} : recovered;
     const original = latest.kind === "snapshot" ? localFrom(record) : latest.base
       ? migrateWorkflowSnapshot(latest.base, record) : value.baseRevision === record.revision ? localFrom(record) : null;
     const saved = saveConversationDraft(record.id, value, original);
-    if (!saved.ok) {setStorageWarning(saved.warning); setError("无法保存恢复后的草稿，当前编辑保持不变。"); return false;}
     base.current = original; setLocal(value);
-    draftPersistenceBlocked.current = null; setInvalidDraftRaw(""); setStorageWarning(saved.warning);
+    setStorageWarning(saved.warning);
     rememberEdit(local, "恢复草稿", value,"restore");persistDraft(record.id,value,original);invalidateEditor();
     setConflict(value.baseRevision !== record.revision); setConflictChoices({}); setError(""); setRetryTurn(false);
-    setInspectorTab("prompt");
-    setNotice("已恢复到编辑区，尚未保存到服务端。恢复前的编辑已保留，可在“找回本地草稿”中再次选择。");
+    setNotice("已恢复到编辑区，尚未保存到服务端。");
     return true;
   }
   function adopt(next: ConversationRecord, preserve = false) {
@@ -325,14 +338,11 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         }
         let recoveryNotice="";
         if (recovered?.local && !isAnimaModel(recovered.local.model,modelProfiles)) {
-          const backup=preserveConversationDraft(id,recovered.local,recovered.base);
-          if (!backup.ok) throw new Error(backup.warning || "无法备份旧工作台草稿。");
+          preserveConversationDraft(id,recovered.local,recovered.base);
           recovered=null;
           recoveryNotice="已打开原会话。其他模型的旧编辑已保留在「找回本地草稿」里。";
         }
-        draftPersistenceBlocked.current = recovered?.persistenceBlocked ? id : null;
         recoveredDraft = Boolean(recovered?.local);
-        setInvalidDraftRaw(recovered?.invalidRaw || "");
         adopt(next);
         editorHistory.initialize(id,documentId.current,recovered?.editorJournal);
         setWorkspaces(items => items.some(item => item.id === next.id) ? items : [next, ...items]);
@@ -413,7 +423,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     directAttempt.current=true;
     void act("导入原文",async()=>{
       const payload=readDirectImport();if(!payload){setNotice("原文导入已完成，或没有待导入内容。");return;}
-      if(current.current&&localRef.current){const backup=preserveConversationDraft(current.current.id,localRef.current,base.current);if(!backup.ok)throw new Error(backup.warning);}
+      if(current.current&&localRef.current){preserveConversationDraft(current.current.id,localRef.current,base.current);}
       let key=payload.import_id||sessionStorage.getItem("anima-v3-direct-import-request");if(!key){key=crypto.randomUUID();sessionStorage.setItem("anima-v3-direct-import-request",key);}
       const currentDraft=localRef.current;
       const model=payload.model_profile||currentDraft?.model||profiles[0].id;
@@ -430,7 +440,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       setLocal(imported);
       if(!persistDraft(next.id,imported,original))throw new Error("原文已保存至服务端，浏览器草稿未写入；导入记录已保留，可重试。");
       acknowledgeDirectImport(payload,next.id);sessionStorage.removeItem("anima-v3-direct-import-request");write(ACTIVE,next.id);
-      setWorkspaces(items=>[next,...items.filter(item=>item.id!==next.id)]);setActiveView("prompt");setInspectorTab("prompt");
+      setWorkspaces(items=>[next,...items.filter(item=>item.id!==next.id)]);setActiveView("prompt");
       setNotice(payload.english_positive.trim()?"已将英文原文载入工作台；中文对照保留在会话来源，未调用 AI，也未生成图片。":"已恢复原文草稿的项目与生成条件，可直接输入英文提示词；未调用 AI，也未生成图片。");
       setSearchParams(previous=>{const next=new URLSearchParams(previous);next.delete("from");next.set("workspace",imported?current.current!.id:"");return next;},{replace:true});
     });
@@ -469,7 +479,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       const kept = {...localFrom(result.workspace), delta}; setLocal(kept); persistDraft(result.workspace.id, kept);
     }
     consumePersonalPromptTransfer(id);
-    setActiveView("prompt"); setInspectorTab("prompt");
+    setActiveView("prompt");
   }
   async function recoverPersonalReceipt(id: string, source: ConversationRecord): Promise<boolean> {
     try {
@@ -567,16 +577,15 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         const result = applySelectedContent(value.requirements, transfer.items);
         value = reconcileArtistPresetEdit(value,{...value, requirements: result.requirements,
           positive:overlayIdentityTags(value.positive,result.requirements,value.requirements)});
-        // Do not consume the transfer unless its draft can be recovered after reload.
-        if (!persistDraft(next.id, value)) throw new Error("本机草稿保存失败，标签尚未带入；请先保存当前版本后重试。");
+        persistDraft(next.id, value);
         setLocal(value); setTransferNotice({workspace: next.id, added: result.added});
       }
-      consumeTransfer(transfer.id); remove(`anima-content-transfer-create:${transfer.id}`); clearTransferLink(); setInspectorTab("requirements");
+      consumeTransfer(transfer.id); remove(`anima-content-transfer-create:${transfer.id}`); clearTransferLink();
     });
   }
 
   const dirty = Boolean(record && local && hasUnsavedInputs(record, local));
-  const draftAtRisk = Boolean(storageWarning && (dirty || local?.delta.trim()));
+  const draftAtRisk = false;
   const inputsDirty = Boolean(record && local && hasUnsavedInputs(record, {...local, positive: record.draft.compiled?.positive || "", negative: record.draft.compiled?.negative || ""}));
   const compileInputsChanged = Boolean(record && local && hasUncompiledInputs(record, local));
   const needsCompile = compileInputsChanged || record?.draft.compile_state !== "fresh";
@@ -767,8 +776,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   async function create(initialIdea = "",rawEntry = false):Promise<boolean> {
     let created=false;
     await act("创建工作台", async () => {
-      if(draftAtRisk)throw new Error("当前草稿尚未安全保存，请先导出或找回草稿后再新建创作。");
-      if(current.current&&localRef.current){const backup=preserveConversationDraft(current.current.id,localRef.current,base.current);if(!backup.ok)throw new Error(backup.warning||"无法备份当前草稿，尚未新建创作。");}
+      if(current.current&&localRef.current){preserveConversationDraft(current.current.id,localRef.current,base.current);}
       const model=profiles.find(p=>p.id==="anima_aesthetic_v1_1")?.id || profiles[0].id;
       const settings=newModelSettings(model,targets);
       const body=JSON.stringify({title: initialIdea.trim().slice(0, 40) || `新创作 ${new Date().toLocaleString()}`, draft: {mode: initialMode, model_profile:model, generation_settings:settings}});
@@ -777,7 +785,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       const next = await apiRequest<ConversationRecord>("/api/v3/workspaces", {method: "POST",body:request.body,...(rawEntry?{headers:{"Idempotency-Key":`raw-create:${request.key}`}}:{})});
       if(!mounted.current)return;
       if(!next?.id||!next.draft||!Number.isInteger(next.revision))throw new Error("新创作回执不完整，原请求已保留，请重试。");
-      if(rawEntry){const value=localFrom(next);if(!persistDraft(next.id,value,value))throw new Error("新创作已保存在服务端，浏览器草稿未写入；原请求已保留，请重试。");clearConversationBranch("raw-entry","draft",request);}
+      if(rawEntry){const value=localFrom(next);persistDraft(next.id,value,value);clearConversationBranch("raw-entry","draft",request);}
       adopt(next); write(ACTIVE, next.id); setWorkspaces(items => [next, ...items.filter(item => item.id !== next.id)]); setPending(null); setRun(null); setRecentRuns([]);
       if (requestedWorkspace) clearWorkspaceLink();
       if (initialIdea.trim()) {
@@ -786,7 +794,6 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         if (!llmUnavailableReason) await requestProposal(next, value, false);
         else setNotice(`想法已保留。${llmUnavailableReason}；配置就绪后点击更新提示词。`);
       }
-      setInspectorTab("prompt");
       created=true;
     });
     return created;
@@ -804,7 +811,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       clearConversationBranch(workspaceId, origin, request);
       if (!isAnimaModel(next.draft.model_profile,modelProfiles)) {navigate(url);return;}
       adopt(next); write(ACTIVE, next.id); setWorkspaces(items => [next, ...items.filter(item => item.id !== next.id)]);
-      setPending(null); setRun(source); setRecentRuns([source]); setAvailability(null); setProposal(null); setInspectorTab("prompt");
+      setPending(null); setRun(source); setRecentRuns([source]); setAvailability(null); setProposal(null);
       if (requestedWorkspace) clearWorkspaceLink();
     });
   }
@@ -884,7 +891,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       rememberEdit(value,value.delta.trim()||"更新提示词",after,"ai");
       adopt(next,true);base.current=localFrom(next);setLocal(after);persistDraft(next.id,after,base.current);
       setLastChange({before:structuredClone(value),after:structuredClone(after),label:value.delta.trim()||"更新提示词"});
-      setProposal(null);setInspectorTab("prompt");setActiveView("prompt");
+      setProposal(null);setActiveView("prompt");
       setNotice([promptChanged?"提示词已更新，可直接生成或撤销。":submittedDelta.trim()?"本次提示词没有变化，修改意见已保留。":"本次提示词没有变化，当前版本保持不变。",
         ...(next.message?[next.message]:[]),...(next.warnings||[])].join("\n"));
       return {record:next,local:after,promptChanged};
@@ -943,7 +950,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   async function previewTurn(task: "sync_requirements" | "bold_rewrite") {
     const value=localRef.current, sync=task==="sync_requirements";
     if (!record || !value?.positive.trim() || (sync && value.delta.trim()) || proposal || conflict || pending || pendingRecoveryBlocked || llmUnavailableReason || adviceBusy) return;
-    await act(sync?"同步画面要求":"准备大胆重构预览", async () => {
+    await act(sync?"同步画面要求":"准备灵感重构预览", async () => {
       const saved = hasUnsavedInputs(record, {...value, mode: record.draft.mode}) ? await save(true,value) : record;
       await requestProposal(saved, value, sync, task);
     });
@@ -957,7 +964,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         const delta=proposal.draft.conversation_events.at(-1)?.delta || "";
         const after={...localFrom(result),mode:before.mode,delta:before.delta.trim()===delta.trim()?"":before.delta,
           workflowSnapshotRunId:before.workflowSnapshotRunId,restoredFrom:before.restoredFrom};
-        const label=proposal.task==="bold_rewrite"?"采用大胆重构":"采用待核对候选";
+        const label=proposal.task==="bold_rewrite"?"采用灵感重构":"采用待核对候选";
         rememberEdit(before,label,after,"ai");
         adopt(result,true);base.current=localFrom(result);setLocal(after);persistDraft(result.id,after);
         setLastChange({before,after,label});setActiveView("prompt");
@@ -1046,8 +1053,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   async function forkVersion(revision: number) {
     if (!record || !local || proposal || pending || conflict) return;
     await act("从历史版本另开会话", async () => {
-      const preserved = preserveConversationDraft(record.id, local, base.current);
-      if (!preserved.ok) throw new Error(preserved.warning || "无法保留当前编辑，尚未另开会话。");
+      preserveConversationDraft(record.id, local, base.current);
       const source = `version:${revision}` as const;
       const request = recoverConversationBranch(record.id, source) || {key: crypto.randomUUID(), body: JSON.stringify({})};
       saveConversationBranch(record.id, source, request);
@@ -1055,16 +1061,15 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
       clearConversationBranch(record.id, source, request);
       if (openOtherWorkbench(next)) return;
       adopt(next); write(ACTIVE, next.id); setWorkspaces(items => [next, ...items.filter(item => item.id !== next.id)]);
-      setRun(null); setRecentRuns([]); setProposal(null); setAvailability(null); setInspectorTab("prompt"); setHistoryOpen(false);
+      setRun(null); setRecentRuns([]); setProposal(null); setAvailability(null); setHistoryOpen(false);
       if (requestedWorkspace) clearWorkspaceLink();
       setNotice(`已从版本 ${revision} 另开会话，原会话保留完整历史。`);
     });
   }
   function startNew() {
-    if (draftAtRisk) return;
-    draftPersistenceBlocked.current = null; setInvalidDraftRaw(""); setStorageWarning(""); setPendingRecoveryBlocked(false);
+    setStorageWarning(""); setPendingRecoveryBlocked(false);
     current.current = null; base.current = null; setRecord(null); setLocal(null); setProposal(null);
-    setConflict(false); setPending(null); setNotice(""); setError(""); setIdea(""); setInitialMode("faithful"); remove(ACTIVE);
+    setConflict(false); setPending(null); setNotice(""); setError(""); setIdea(""); setInitialMode("creative"); setShowDeltaModal(false); setShowChangeModal(false); remove(ACTIVE);
     if (requestedWorkspace) clearWorkspaceLink();
   }
   async function searchSessions(query = sessionSearch, archive = archived, append = false) {
@@ -1221,9 +1226,9 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     });
   }
   async function submitPinned(request:Pending,saved:ConversationRecord,value:LocalConversation){
-    // Each uncertain direct request owns one optional record; it never occupies the blocking legacy slot.
+    // Best-effort optional recovery record; localStorage failure never blocks generation.
     try{localStorage.setItem(directRecoveryPrefix(saved.id)+encodeURIComponent(request.key),JSON.stringify(request));}
-    catch{throw new Error("无法保存这次提交的恢复记录，尚未发送，请释放浏览器存储后重试。");}
+    catch{/* Proceed with generation even when browser localStorage is full or unavailable. */}
     setOptionalRequests(directRecoveries(saved.id));
     const controller=new AbortController(),timer=window.setTimeout(()=>controller.abort(),12000);
     try{
@@ -1299,7 +1304,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   const matchedPendingIntent=pending&&generationIntent?.clientRequestKey===pending.key?generationIntent:null;
   const showPendingEnvironment=matchedPendingIntent?.state==="blocked"||matchedPendingIntent?.state==="resolving";
   const executionReason=busy ? busy+"…" : pendingRecoveryBlocked?"请先核对上次生成请求的恢复记录":pending?showPendingEnvironment?"请查看上方本次提交的环境检查结果":"请先查询上次提交的结果":conflict?"请先处理版本冲突"
-    :parameterEditsPending?"生成参数有修改待确认"
+    :parameterEditsPending?"请修正参数面板中标出的数值"
     :local?.model===LEGACY_AESTHETIC&&!savedWorkflowSnapshot?"请选择明确的模型版本":!remoteEnabled?"连接生图服务后即可生成":!target&&!savedWorkflowSnapshot?"请选择创作工作流":!configurationValid?"请修正参数面板中标出的数值":loraPrep.blocked?loraPrep.message:"";
   const promptPreview=isPromptPreview(proposal);
   const proposalBlocked=Boolean(proposal && record && local && (conflict || proposal.base_revision!==record.revision
@@ -1309,7 +1314,6 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     before={promptPreview?localFrom(record):local} disabled={Boolean(busy)} acceptBlocked={proposalBlocked}
     onAccept={()=>void decideProposal(true)} onDiscard={()=>void decideProposal(false)} onEdit={promptPreview?()=>void editProposalDraft():undefined} />;
   const generationReason=executionReason || (promptPreview?"请先处理候选提示词":!local?.positive.trim()?"请填写或更新正向提示词":"");
-  const tabs = [{id: "prompt", label: "提示词"}, {id: "requirements", label: "画面要求"}, {id: "settings", label: "生成设置"}] as const;
   async function copyPrompt(kind: "positive" | "negative") {
     try {await navigator.clipboard.writeText(local?.[kind] || ""); setCopied(kind);}
     catch {setError("复制失败，请选中提示词后手动复制。");}
@@ -1324,31 +1328,158 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     setLocal(value); persistDraft(record.id, value, base.current); setConflict(false); setError("");
     setNotice("已合并双方修改，可以继续更新提示词或生图。"+(value.artistPresetCustomized?"画师串与合并后的文字不同，已解除自动管理并保留原文。":""));
   }
+  const enabledLoraCount = local ? local.requirements.loras.filter(item => item.enabled !== false).length : 0;
   const executionEnvironmentControl=local&&<ExecutionEnvironmentControl policy={executionPolicy} environments={environments} intent={!pending?generationIntent:matchedPendingIntent} disabled={Boolean(busy||conflict)}
     onChange={policy=>edit({settings:{...local.settings,execution_policy:policy}})}
     onRetry={()=>void resolveIntent(true)} onCancel={()=>void cancelIntent()}
-    onConfirmAssets={id=>void act("确认资源映射",async()=>{if(!configuration)return;await confirmEnvironmentAssets(id,configuration.workflow,generationIntent?.id);setNotice("资源映射已确认，可重新检查环境。");})}
-    onRebuilt={id=>void act("标记环境重建",async()=>{await markEnvironmentRebuilt(id);setNotice("已清除旧环境验证，请重新确认当前实例的资源。");})}/>;
+    onConfirmAssets={id=>void act("确认资源映射",async()=>{if(!configuration)return;await confirmEnvironmentAssets(id,configuration.workflow,generationIntent?.id);setNotice("资源映射已确认，可重新检查环境。");})} />;
+
+  const headerContext = local && record ? <div className="studio-context-controls">
+    <label><span>模型</span><select aria-label="模型" value={local.model} disabled={Boolean(busy||pending||conflict)} onChange={event=>edit({model:event.target.value})}>{local.model===LEGACY_AESTHETIC&&<option value={LEGACY_AESTHETIC} disabled>{savedWorkflowSnapshot?"历史模型（由工作流快照确定）":"请选择明确模型"}</option>}{profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.label}</option>)}</select></label>
+    <label><span>工作流</span><select aria-label="创作工作流" value={target?.workflow_profile_id||(savedWorkflowSnapshot?configuration?.workflow.id:"")} disabled={Boolean(busy||pending||conflict)} onChange={event=>{
+      const next=workflows.find(item=>item.workflow_profile_id===event.target.value);if(!next||!configuration)return;
+      edit({settings:changeGenerationModel({...local.settings,creation_configuration:configuration},next,local.model),workflowSnapshotRunId:null});
+    }}><option value="">选择工作流</option>{savedWorkflowSnapshot&&!target&&<option value={configuration?.workflow.id} disabled>历史工作流快照（已清理的模板）</option>}{workflows.map(item=><option key={item.workflow_profile_id} value={item.workflow_profile_id}>{targetLabel(item,workflows)}</option>)}</select></label>
+    <button type="button" className="studio-condition-pill" title="点击打开生成参数与 LoRA 面板" onClick={() => {setHistoryOpen(false); setParameterRequestKey(value => value + 1);}}>
+      <SlidersHorizontal size={14} aria-hidden="true" />
+      <span>{resolvedConfiguration?.values.width} × {resolvedConfiguration?.values.height} · {resolvedConfiguration?.values.batch_size} 张{enabledLoraCount > 0 ? ` · LoRA ${enabledLoraCount}` : ""}</span>
+    </button>
+  </div> : undefined;
 
   return <section className="conversation-workbench conversation-workbench--studio" onBlurCapture={()=>{lastEdit.current={keys:"",at:0};}} onCompositionEndCapture={()=>{lastEdit.current={keys:"",at:0};}}>
     {searchParams.has("artist_preset")&&!local&&<p className="conversation-studio__source">画师串已准备好。先打开已有会话或输入想法开始创作，再确认调用。</p>}
-    {/* One header row: the session switcher doubles as the visible title so the editor keeps its height. */}
+    {/* Unified single-row header: session switcher + model/workflow context + quick actions */}
     <WorkbenchHeader record={record} local={local} workspaces={workspaces} archived={archived} busy={busy} pending={pending} draftAtRisk={draftAtRisk}
       proposal={proposal} conflict={conflict} dirty={dirty} storageWarning={storageWarning} sessionSearch={sessionSearch} moreSessions={moreSessions} rename={rename}
       showLlmToggle={!local || !record} showLlmSettings={showLlmSettings} adviceBusy={adviceBusy} thinkingSaving={thinking.saving} llmSettingsBusy={llmSettingsBusy}
+      context={headerContext}
       onSelectSession={id => void (archived ? unarchiveSession(id) : open(id))} onSearchChange={setSessionSearch} onSearch={() => void searchSessions()}
       onArchivedChange={next => {setArchived(next); void searchSessions(sessionSearch, next);}} onLoadMore={() => void searchSessions(sessionSearch, archived, true)}
       onStartRename={() => record && setRename(record.title)} onRenameChange={setRename} onSaveRename={() => void renameSession()} onCancelRename={() => setRename(null)}
       onArchive={() => void archiveSession()} onToggleLlmSettings={() => setShowLlmSettings(value => !value)} onStartNew={startNew} />
 
-    {showLlmSettings && <div id="conversation-llm-settings"><LlmSettingsPanel disabled={Boolean(busy || pending || adviceBusy || thinking.loading || thinking.saving)}
-      onSaved={thinking.refresh} onBusyChange={setLlmSettingsBusy} /></div>}
-    {error && <div role="alert" className="conversation-error">{error}{retryTurn && record && local && <p>当前内容已保留。<button disabled={Boolean(busy || proposal || conflict || llmUnavailableReason)} onClick={() => void (retryTask === "rewrite" ? turn(!local.delta.trim()) : previewTurn(retryTask))}>{retryTask==="bold_rewrite"?"重试大胆重构":"重试整理"}</button><button onClick={() => setShowLlmSettings(true)}>检查模型设置</button></p>}</div>}
+    {showLlmSettings && <div className="conversation-llm-backdrop" onClick={event => {if (event.target === event.currentTarget) setShowLlmSettings(false);}}>
+      <div id="conversation-llm-settings" className="conversation-llm-modal" role="dialog" aria-label="LLM 服务设置">
+        <header className="conversation-llm-modal__header">
+          <h2>LLM 改词模型设置</h2>
+          <button type="button" aria-label="关闭 LLM 设置" onClick={() => setShowLlmSettings(false)}><X size={18} aria-hidden="true" />关闭</button>
+        </header>
+        <div className="conversation-llm-modal__body">
+          <LlmSettingsPanel defaultOpen disabled={Boolean(busy || pending || adviceBusy || thinking.loading || thinking.saving)}
+            onSaved={thinking.refresh} onBusyChange={setLlmSettingsBusy} />
+        </div>
+      </div>
+    </div>}
+    {promptPreview && reviewPanel && (
+      <div className="studio-modal-backdrop" role="presentation">
+        <div className="studio-wide-modal studio-review-modal" role="dialog" aria-modal="true" aria-label="提示词候选预览">
+          <div className="studio-wide-modal__body">{reviewPanel}</div>
+        </div>
+      </div>
+    )}
+    {showChangeModal && lastChange && (
+      <div className="studio-modal-backdrop" onClick={event => {if (event.target === event.currentTarget) setShowChangeModal(false);}}>
+        <section className="studio-wide-modal" role="dialog" aria-modal="true" aria-label="本次文字变化对比">
+          <header className="studio-wide-modal__header">
+            <div>
+              <h3>本次文字变化对比</h3>
+              <p className="studio-wide-modal__sub">{lastChange.label}</p>
+            </div>
+            <button type="button" aria-label="关闭文字变化对比" onClick={() => setShowChangeModal(false)}><X size={18} aria-hidden="true" />关闭</button>
+          </header>
+          <div className="studio-wide-modal__body">
+            <p className="conversation-review__legend"><span className="conversation-diff-legend"><ins>新增</ins> <del>删除</del></span></p>
+            <PromptChanges before={lastChange.before} after={lastChange.after} />
+          </div>
+          <footer className="studio-wide-modal__footer">
+            <button type="button" onClick={() => setShowChangeModal(false)}>关闭</button>
+          </footer>
+        </section>
+      </div>
+    )}
+    {showDeltaModal && local && record && (
+      <div className="studio-modal-backdrop" onClick={event => {if (event.target === event.currentTarget) setShowDeltaModal(false);}}>
+        <section className="studio-wide-modal studio-delta-modal" role="dialog" aria-modal="true" aria-label="大窗编辑修改意见">
+          <header className="studio-wide-modal__header">
+            <div>
+              <h3>编辑修改意见</h3>
+              <p className="studio-wide-modal__sub">支持直接粘贴多行文字自由编辑；按 Ctrl + Enter 快速更新提示词</p>
+            </div>
+            <div className="studio-delta-modal__header-tools">
+              <button type="button" disabled={!local.delta.includes("\n")} title="去掉多余空行并修剪每行首尾空白" onClick={() => edit({delta: compactLineBreaks(local.delta)})}>去空行</button>
+              <button type="button" disabled={!local.delta.includes("\n")} title="把多行文字合并为紧凑单行" onClick={() => edit({delta: flattenLineBreaks(local.delta)})}>合并单行</button>
+              <button type="button" disabled={!local.delta.trim()} onClick={() => edit({delta: ""})}>清空</button>
+              <button type="button" aria-label="关闭修改意见大窗" onClick={() => setShowDeltaModal(false)}><X size={18} aria-hidden="true" />完成</button>
+            </div>
+          </header>
+          <div className="studio-wide-modal__body studio-delta-modal__body">
+            {local.positive.trim() && (
+              <div className="studio-delta-modal__ref">
+                <button type="button" className="studio-ghost-btn" aria-expanded={showDeltaRefPrompt} onClick={() => setShowDeltaRefPrompt(value => !value)}>
+                  {showDeltaRefPrompt ? "收起当前正向提示词" : "对照查看当前正向提示词"}
+                </button>
+                {showDeltaRefPrompt && <pre className="studio-delta-modal__ref-text">{local.positive}</pre>}
+              </div>
+            )}
+            <label htmlFor="conversation-delta-expanded" className="conversation-sr-only">修改意见（大窗编辑）</label>
+            <textarea
+              id="conversation-delta-expanded"
+              className="studio-delta-modal__textarea"
+              autoFocus
+              maxLength={4000}
+              value={local.delta}
+              disabled={Boolean(pending || conflict)}
+              placeholder="在这里自由粘贴、删改多行描述、场景设定或修改意见…"
+              onChange={event => edit({delta: event.target.value})}
+              onKeyDown={event => {
+                if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && local.delta.trim() && !busy && !pending && !conflict && !llmUnavailableReason) {
+                  event.preventDefault();
+                  setShowDeltaModal(false);
+                  void turn(false);
+                }
+              }}
+            />
+          </div>
+          <footer className="studio-wide-modal__footer">
+            <span className="conversation-muted">字数：{local.delta.length} / 4000</span>
+            <div className="studio-delta-modal__footer-actions">
+              <button type="button" onClick={() => setShowDeltaModal(false)}>返回工作台</button>
+              <button
+                type="button"
+                className="conversation-primary"
+                disabled={Boolean(busy || pending || pendingRecoveryBlocked || proposal || conflict || llmUnavailableReason || adviceBusy || unsavedEmptyPrompt) || (!local.delta.trim() && !canCompileRequirements && !local.positive.trim())}
+                onClick={() => {setShowDeltaModal(false); void turn(!local.delta.trim());}}
+              >
+                更新提示词
+              </button>
+            </div>
+          </footer>
+        </section>
+      </div>
+    )}
+    {error && <div role="alert" className="conversation-error">{error}{retryTurn && record && local && <p>当前内容已保留。<button disabled={Boolean(busy || proposal || conflict || llmUnavailableReason)} onClick={() => void (retryTask === "rewrite" ? turn(!local.delta.trim()) : previewTurn(retryTask))}>{retryTask==="bold_rewrite"?"重试灵感重构":"重试整理"}</button><button onClick={() => setShowLlmSettings(true)}>检查模型设置</button></p>}</div>}
+    {pendingRecoveryBlocked && record && (
+      <div role="alert" className="conversation-warning">
+        <p>本地浏览器中上次生成请求的恢复记录无法读取或已失效，为防止重复生图已暂时锁定提交。核对任务无误后可一键清除该异常记录并恢复使用。</p>
+        <div className="conversation-studio__buttons" style={{marginTop: "6px"}}>
+          <Link to="/generate">查看全部任务</Link>
+          <button
+            type="button"
+            onClick={() => {
+              discardBrokenConversationPending(record.id);
+              setPending(null);
+              setPendingRecoveryBlocked(false);
+              setError("");
+              setNotice("已清除异常恢复记录，可以继续更新提示词或生成图片。");
+            }}
+          >
+            我已核对，清除异常记录并解锁
+          </button>
+        </div>
+      </div>
+    )}
     {unsavedEmptyPrompt&&<p role="status">正向为空，当前编辑保留在本机草稿；填写正向后可以保存版本、更新提示词或生成。</p>}
-    {storageWarning && <div role="alert" className="conversation-warning">{storageWarning}{invalidDraftRaw && <button onClick={() => {
-      const url = URL.createObjectURL(new Blob([invalidDraftRaw], {type: "application/json"}));
-      const link = document.createElement("a"); link.href = url; link.download = `anima-draft-recovery-${record?.id || "unknown"}.json`; link.click(); URL.revokeObjectURL(url);
-    }}>导出原始草稿</button>}{draftPersistenceBlocked.current === record?.id && <p>原草稿未被覆盖。请先导出；当前编辑可直接保存到服务端，浏览器恢复仍不可用。</p>}</div>}
+    {storageWarning && <div role="alert" className="conversation-warning"><span>{storageWarning}</span> <button type="button" onClick={() => setStorageWarning("")}>忽略</button></div>}
     {notice && <p role="status" className="conversation-notice">{notice}</p>}
     {busy && <div className="conversation-wait"><p role="status">{busy}… 已等待 {elapsed} 秒{turnController.current && (retryTask==="rewrite"?"，完成后提示词会直接更新。":"，完成后可查看改动。")}</p>{turnController.current && <button onClick={invalidateEditor}>取消整理</button>}</div>}
     {requestedTransfer && error && <button disabled={Boolean(busy)} onClick={() => {transferAttempt.current = ""; setInitialLoaded(false); setTransferRetry(value => value + 1);}}>重试带入</button>}
@@ -1381,18 +1512,28 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         }} />}
       <PendingSubmissionPanel pending={Boolean(pending)} showPendingEnvironment={Boolean(showPendingEnvironment)} pendingState={matchedPendingIntent?.state}
         executionEnvironmentControl={executionEnvironmentControl} optionalRequests={optionalRequests} busy={Boolean(busy)}
-        onQueryCurrent={() => void generate(true)} onQueryDirect={request => void queryDirectRequest(request)}
+        onQueryCurrent={() => void generate(true)}
+        onDiscardCurrent={() => {
+          discardBrokenConversationPending(record.id);
+          setPending(null);
+          setGenerationIntent(null);
+          setPendingRecoveryBlocked(false);
+          setError("");
+          setNotice("已忽略未确认的提交记录，可继续编辑或重新生成。");
+        }}
+        onQueryDirect={request => void queryDirectRequest(request)}
         onForgetDirect={request => {try{forgetDirectRequest(record.id,request);}catch(caught){setError((caught as Error).message);}}} />
 
       {proposal && !promptPreview && <details className="conversation-legacy-proposal"><summary>上次未处理的提示词草案</summary>{reviewPanel}</details>}
       <ConversationStudioView activeView={activeView} resultRequestKey={resultRequestKey} parameterRequestKey={parameterRequestKey} busy={Boolean(busy)} historyOpen={historyOpen} onOpenHistory={()=>setHistoryOpen(true)} onCloseHistory={()=>setHistoryOpen(false)}
+        resultsTools={<Link to="/generate" className="studio-inspector-link">全部任务</Link>}
         history={<WorkbenchHistory record={record} runs={recentRuns} disabled={Boolean((busy&&!turnController.current)||pending||conflict)}
           onRestoreVersion={restoreVersion} onForkVersion={revision=>void forkVersion(revision)} onRestoreRun={(source,onlyPrompt,version)=>void restoreRun(source,onlyPrompt,version)}
           draftRecovery={<ConversationDraftRecovery key={record.id} workspaceId={record.id} disabled={Boolean(busy||pending||pendingRecoveryBlocked)} onRestore={restoreLocalDraft} />} />}
-        editor={<>{promptPreview && reviewPanel}<fieldset disabled={Boolean(busy||pending||conflict)} className="studio-editor-toolbar">
+        editor={<><fieldset disabled={Boolean(busy||pending||conflict)} className="studio-editor-toolbar">
           <header className="conversation-studio__section-heading conversation-studio__editor-heading"><h2>提示词</h2>
-          <div className="conversation-studio__undo"><button disabled={!editorHistory.canUndo} onClick={()=>undoEdit()}>撤销</button><button disabled={!editorHistory.canRedo} onClick={()=>undoEdit(true)}>重做</button>{editorHistory.canUndo&&<span>{"可撤销："+editorHistory.journal.current!.entries[editorHistory.journal.current!.cursor-1].label}</span>}</div>
-            <div className="conversation-studio__editor-actions">{(promptChanged||record.draft.compiled?.source==="user"&&!record.draft.compiled.requirements_synced)&&<button disabled={Boolean(busy||proposal||llmUnavailableReason||adviceBusy||local.delta.trim()||!local.positive.trim())} onClick={()=>void previewTurn("sync_requirements")}>按手工提示词同步画面要求</button>}<button disabled={!dirty||conflict||unsavedEmptyPrompt||promptPreview} onClick={()=>void act("保存当前版本",async()=>{
+          <div className="conversation-studio__undo"><button disabled={!editorHistory.canUndo} title={editorHistory.canUndo ? `撤销：${editorHistory.journal.current!.entries[editorHistory.journal.current!.cursor-1].label}` : "暂无可撤销操作"} onClick={()=>undoEdit()}>撤销</button><button disabled={!editorHistory.canRedo} onClick={()=>undoEdit(true)}>重做</button>{editorHistory.canUndo&&<span className="conversation-studio__undo-label">{"可撤销："+editorHistory.journal.current!.entries[editorHistory.journal.current!.cursor-1].label}</span>}</div>
+            <div className="conversation-studio__editor-actions"><button disabled={!dirty||conflict||unsavedEmptyPrompt||promptPreview} onClick={()=>void act("保存当前版本",async()=>{
               const saved=await save(),latest=localRef.current;
               setNotice(latest && (latest.positive!==(saved.draft.compiled?.positive||"") || latest.negative!==(saved.draft.compiled?.negative||""))
                 ?"版本已保存；编辑框里与该版本不同的文字仍保留在本机草稿。":"当前内容已保存。");
@@ -1401,10 +1542,15 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         </fieldset>
         <PromptToolsSheet key={record.id} disabled={Boolean(busy||pending||conflict)} initialSection={searchParams.has("artist_preset")?"identity":undefined}
           status={<>
-            {fixedIdentityTags.length>0&&<p role="status" aria-label="固定 tag 生效状态" className={missingFixedTags.length?"studio-tag-status is-missing":"studio-tag-status"}>已选 {fixedIdentityTags.length} 个固定 tag，当前正向提示词包含 {fixedIdentityTags.length-missingFixedTags.length} 个。
-              {missingFixedTags.length>0?` 未出现：${missingFixedTags.join("、")}。`:" 已同步，可直接生成。"}</p>}
-            {local.requirements.layers.style.artist_preset&&<p className="studio-preset-summary">画师串：{local.requirements.layers.style.artist_preset.name}</p>}
-            {local.artistPresetCustomized&&!local.requirements.layers.style.artist_preset&&<p className="studio-preset-summary">画师串「{local.artistPresetCustomized}」已自定义，文字保留在提示词中。</p>}
+            {fixedIdentityTags.length>0&&<p role="status" aria-label="固定 tag 生效状态"
+              title={`已选 ${fixedIdentityTags.length} 个固定 tag，当前正向提示词包含 ${fixedIdentityTags.length-missingFixedTags.length} 个。${missingFixedTags.length>0?` 未出现：${missingFixedTags.join("、")}。`:" 已同步，可直接生成。"}`}
+              className={missingFixedTags.length?"studio-tag-status is-missing":"studio-tag-status"}>
+              <span className="studio-status-dot" aria-hidden="true" />
+              固定 tag {fixedIdentityTags.length-missingFixedTags.length}/{fixedIdentityTags.length}
+              {missingFixedTags.length>0 ? ` · 未出现：${missingFixedTags.join("、")}` : " · 已同步"}
+            </p>}
+            {local.requirements.layers.style.artist_preset&&<p className="studio-preset-summary" title={`当前画师串：${local.requirements.layers.style.artist_preset.name}`}>画师串：{local.requirements.layers.style.artist_preset.name}</p>}
+            {local.artistPresetCustomized&&!local.requirements.layers.style.artist_preset&&<p className="studio-preset-summary" title={`画师串「${local.artistPresetCustomized}」已自定义，文字保留在提示词中。`}>画师串「{local.artistPresetCustomized}」已自定义</p>}
           </>}
           sections={[
             {id:"identity",label:"角色与画师",summary:`角色 ${normalizeIdentityTags(local.requirements.layers.subject.character_tags||[]).length} · 画师 ${normalizeIdentityTags([...(local.requirements.layers.style.manual_artist_tags||[]),...(local.requirements.layers.style.artists||[])],true).length}`,content:<>
@@ -1416,130 +1562,162 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
               <ArtistRecommendations key={"artists:"+record.id} prompt={local.positive} selected={local.requirements.layers.style.artists}
                 alreadySelected={local.requirements.layers.style.manual_artist_tags} disabled={Boolean(busy||pending||conflict)} onChange={artists=>editArtists(artists,"recommended")} onRemoveArtist={removeArtist}/>
             </>},
+            {id:"dialogue",label:"对话记录",summary:String(record.draft.conversation_events.filter(item=>item.delta.trim()).length),content:<div className="studio-dialogue-log">
+              {record.draft.conversation_events.filter(item=>item.delta.trim()).length===0 ? <p className="conversation-muted">还没有多轮对话记录。每次在下方输入修改意见并更新提示词后，最近的对话脉络会自动带入下一轮。</p>
+                : [...record.draft.conversation_events].filter(item=>item.delta.trim()).reverse().map(item=><article key={item.id} className="studio-dialogue-log__item">
+                  <header><small>{new Date(item.created_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</small></header>
+                  <p className="studio-dialogue-log__user">{item.delta}</p>
+                  {(item.summary || item.warnings[0]) && <p className="studio-dialogue-log__ai">{item.summary || item.warnings[0]}</p>}
+                </article>)}
+            </div>},
             {id:"design",label:"画面设计",content:<SceneDesignControls key={"scene:"+record.id} requirements={local.requirements} onChange={requirements=>edit({requirements})}
               workspaceId={record.id} workspaceRevision={record.revision} delta={local.delta} positive={local.positive} negative={local.negative}
               disabled={Boolean(busy||pending||conflict)} adviceDisabledReason={llmUnavailableReason} llmContextKey={llmContextKey} onBusyChange={setAdviceBusy}/>},
             {id:"requirements",label:"分层要求",content:<>
-              <LayerRequirementsEditor layers={local.requirements.layers} onLayerChange={layer}/>
+              {(promptChanged||record.draft.compiled?.source==="user"&&!record.draft.compiled.requirements_synced)&&<p><button type="button" disabled={Boolean(busy||proposal||llmUnavailableReason||adviceBusy||local.delta.trim()||!local.positive.trim())} onClick={()=>void previewTurn("sync_requirements")}>按当前提示词同步中文要求</button></p>}
+              <LayerRequirementsEditor embedded layers={local.requirements.layers} onLayerChange={layer}/>
               {record.draft.workspace_origin&&<button onClick={()=>void open(record.draft.workspace_origin!.workspace_id)}>打开来源会话</button>}
               {record.draft.reference_pin&&<Link to={"/references?example="+record.draft.reference_pin.example_id}>查看参考来源</Link>}
             </>},
-            {id:"locks",label:"固定片段",summary:String((local.requirements.prompt_locks||[]).length),content:<PromptLocks key={"locks:"+record.id} positive={local.positive} negative={local.negative} locks={local.requirements.prompt_locks||[]} onChange={prompt_locks=>edit({requirements:{...local.requirements,prompt_locks}})}/>},
-            {id:"translation",label:"中英对照",content:<PromptTranslationPreview positive={local.positive} negative={local.negative} model={local.model} disabled={Boolean(busy||pending||conflict)}/>},
+            {id:"locks",label:"固定片段",summary:String((local.requirements.prompt_locks||[]).length),content:<PromptLocks embedded key={"locks:"+record.id} positive={local.positive} negative={local.negative} locks={local.requirements.prompt_locks||[]} onChange={prompt_locks=>edit({requirements:{...local.requirements,prompt_locks}})}/>},
+            {id:"translation",label:"中英对照",content:<PromptTranslationPreview embedded positive={local.positive} negative={local.negative} model={local.model} disabled={Boolean(busy||pending||conflict)}/>},
           ]}/>
         <fieldset disabled={Boolean(busy||pending||conflict)} className="studio-editor-fields">
-          <div className="conversation-field-heading"><label htmlFor="conversation-positive">正向提示词</label><button className="conversation-copy" aria-label="复制正向提示词" disabled={!local.positive} onClick={()=>void copyPrompt("positive")}><Copy size={15} aria-hidden="true"/>{copied==="positive"?"已复制":"复制"}</button></div>
+          <div className="conversation-field-heading"><label htmlFor="conversation-positive">正向提示词</label><button className={`conversation-copy${copied==="positive"?" is-copied":""}`} aria-label="复制正向提示词" disabled={!local.positive} onClick={()=>void copyPrompt("positive")}>{copied==="positive"?<Check size={14} weight="bold" aria-hidden="true"/>:<Copy size={14} aria-hidden="true"/>}{copied==="positive"?"已复制":"复制"}</button></div>
           <textarea id="conversation-positive" className="conversation-prompt" rows={8} maxLength={20000} value={local.positive} placeholder="更新后的英文提示词显示在这里，也可以直接输入。" onChange={event=>{setCopied("");edit({positive:event.target.value});}} />
-          {local.positive.trim() && missingFixedTags.length>0 && <p className="studio-tag-status is-missing">正文未包含 {missingFixedTags.length} 个已选 tag。直接生成按当前正文；更新提示词时仍选中的 tag 可能重新加入。若不再使用，请在“角色与画师”里取消选择。</p>}
-          <details className="conversation-negative"><summary>负向提示词 <span>{local.negative.trim()?"已填写":"未使用"}</span></summary>
-            <div className="conversation-field-heading"><label htmlFor="conversation-negative">负向提示词</label><button className="conversation-copy" aria-label="复制负向提示词" onClick={()=>void copyPrompt("negative")}>{copied==="negative"?"已复制":"复制"}</button></div>
-            <textarea id="conversation-negative" className="conversation-prompt" rows={3} maxLength={20000} value={local.negative} onChange={event=>edit({negative:event.target.value})}/>
-            <p className="conversation-muted">{negativeGuidance(local.model).note}</p>
-            {negativeGuidance(local.model).text&&<button onClick={()=>edit({negative:appendNegative(local.negative,negativeGuidance(local.model).text)})}>补充模型负向建议</button>}
+          {local.positive.trim() && missingFixedTags.length>0 && <p className="studio-tag-status is-missing" title="直接生成按当前正文；更新提示词时仍选中的 tag 可能重新加入。若不再使用，请在“角色与画师”里取消选择。"><span className="studio-status-dot" aria-hidden="true" />正文未包含 {missingFixedTags.length} 个已选固定 tag</p>}
+          <details className="conversation-negative"><summary>负向提示词 <span className={`studio-mini-badge${local.negative.trim()?" is-filled":""}`}>{local.negative.trim()?"已填写":"未使用"}</span></summary>
+            <div className="conversation-negative__body">
+              <label htmlFor="conversation-negative" className="conversation-sr-only">负向提示词</label>
+              <textarea id="conversation-negative" className="conversation-prompt" rows={4} maxLength={20000} value={local.negative} placeholder="输入希望避免出现的元素（可选）" onChange={event=>edit({negative:event.target.value})}/>
+              <div className="conversation-negative__bar">
+                {negativeGuidance(local.model).text&&<button type="button" className="studio-ghost-btn" onClick={()=>edit({negative:appendNegative(local.negative,negativeGuidance(local.model).text)})}>补充模型负向建议</button>}
+                <span className="studio-help-tip" title={negativeGuidance(local.model).note} aria-label={negativeGuidance(local.model).note}><Question size={14} aria-hidden="true" />模型负向说明</span>
+                <button type="button" className={`conversation-copy${copied==="negative"?" is-copied":""}`} aria-label="复制负向提示词" onClick={()=>void copyPrompt("negative")}>{copied==="negative"?<Check size={14} weight="bold" aria-hidden="true"/>:<Copy size={14} aria-hidden="true"/>}{copied==="negative"?"已复制":"复制"}</button>
+              </div>
+            </div>
           </details>
-          {lastChange&&<div className="conversation-studio__change"><span>最近一步</span><p>{lastChange.label}</p><details><summary>查看本次文字变化</summary><PromptChanges before={lastChange.before} after={lastChange.after}/></details></div>}
+          {lastChange&&<div className="studio-change-bar">
+            <span className="studio-change-bar__tag">最近一步</span>
+            <span className="studio-change-bar__label" title={lastChange.label}>{lastChange.label}</span>
+            <button type="button" className="studio-ghost-btn" onClick={()=>setShowChangeModal(true)}>查看文字变化</button>
+            <button type="button" className="studio-change-bar__close" aria-label="收起最近一步提示" onClick={()=>setLastChange(null)}><X size={13} aria-hidden="true"/></button>
+          </div>}
         </fieldset></>}
         results={<div ref={resultsPanel} className="studio-results-content">
-          <header className="conversation-studio__section-heading"><h2>图片预览</h2><Link to="/generate">全部任务</Link></header>
           <WorkbenchImageResults record={record} local={local} runs={recentRuns} run={run} onSelectRun={setRun}
-            disabled={Boolean(busy||pending||conflict||draftAtRisk)} onContinueRun={source=>void continueRun(source)} onRestoreRun={(source,onlyPrompt,version)=>void restoreRun(source,onlyPrompt,version)}/>
-          {recentRuns.length>=runLimit&&runLimit<100&&<button onClick={()=>setRunLimit(value=>Math.min(100,value+20))}>加载更早图片</button>}
-          {run&&<GenerationComparison workspaceId={record.id} currentRun={run} runs={recentRuns} disabled={Boolean(busy||pending||conflict)} onReuseSettings={(source,asset)=>void reuseRunSettings(source,asset)}/>}
-        </div>}
-        context={<div className="studio-context-controls">
-          <label>模型<select value={local.model} disabled={Boolean(busy||pending||conflict)} onChange={event=>edit({model:event.target.value})}>{local.model===LEGACY_AESTHETIC&&<option value={LEGACY_AESTHETIC} disabled>{savedWorkflowSnapshot?"历史模型（由工作流快照确定）":"请选择明确模型"}</option>}{profiles.map(profile=><option key={profile.id} value={profile.id}>{profile.label}</option>)}</select></label>
-          <label>创作工作流<select value={target?.workflow_profile_id||(savedWorkflowSnapshot?configuration?.workflow.id:"")} disabled={Boolean(busy||pending||conflict)} onChange={event=>{
-            const next=workflows.find(item=>item.workflow_profile_id===event.target.value);if(!next||!configuration)return;
-            edit({settings:changeGenerationModel({...local.settings,creation_configuration:configuration},next,local.model),workflowSnapshotRunId:null});
-          }}><option value="">选择工作流</option>{savedWorkflowSnapshot&&!target&&<option value={configuration?.workflow.id} disabled>历史工作流快照（已清理的模板）</option>}{workflows.map(item=><option key={item.workflow_profile_id} value={item.workflow_profile_id}>{targetLabel(item,workflows)}</option>)}</select></label>
-          <span className="studio-condition-summary">{resolvedConfiguration?.values.width} × {resolvedConfiguration?.values.height} · {resolvedConfiguration?.values.batch_size} 张 · {executionPolicy.mode==="auto"?"自动选择环境":"固定环境"}</span>
+            disabled={Boolean(busy||pending||conflict||draftAtRisk)} onContinueRun={source=>void continueRun(source)}
+            onRestoreRun={(source,onlyPrompt,version)=>void restoreRun(source,onlyPrompt,version)}
+            onReuseSettings={(source,asset)=>void reuseRunSettings(source,asset)}
+            hasMoreRuns={recentRuns.length>=runLimit&&runLimit<100}
+            onLoadMoreRuns={()=>setRunLimit(value=>Math.min(100,value+20))}/>
         </div>}
         settings={<fieldset disabled={Boolean(busy||pending||conflict)} className="studio-settings-fields">
-          {target&&<p className="conversation-muted">{targetDescription(target)}</p>}
-          {remoteEnabled&&configuration&&<CloudModelCatalogPanel
-            environmentId={executionPolicy.mode==="pinned"?executionPolicy.environmentId:null}
-            environmentName={executionPolicy.mode==="pinned"?environments.find(item=>item.id===executionPolicy.environmentId)?.display_name:undefined}
-            configuration={configuration} schema={parameterSchema} disabled={Boolean(busy||pending||conflict)}
-            onChange={next=>edit({settings:settingsFromConfiguration(next,local.settings,parameterSchema)})}
-            onMappingApplied={()=>setMappingEpoch(value=>value+1)} onEnvironmentRefreshed={loraPrep.retry}/>}
-          {configuration&&<GenerationSettingsPanel contextId={`${record.id}:${local.workflowSnapshotRunId || ""}`} configuration={configuration} schema={parameterSchema} recipes={target?.generation_recipes} defaultRecipeId={target?.default_recipe_id}
+          {target&&<p className="conversation-muted studio-target-desc">{targetDescription(target)}</p>}
+          {configuration&&<GenerationSettingsPanel commitMode="immediate" contextId={`${record.id}:${local.workflowSnapshotRunId || ""}`} configuration={configuration} schema={parameterSchema} recipes={target?.generation_recipes} defaultRecipeId={target?.default_recipe_id}
+            fieldOptions={target?.parameter_capabilities ? Object.fromEntries(Object.entries(target.parameter_capabilities).filter(([,v])=>v.options?.length).map(([k,v])=>[k,v.options])) : undefined}
             disabled={Boolean(busy||pending||conflict)} onPendingChange={setParameterEditsPending}
             onChange={(next)=>edit({settings:settingsFromConfiguration(next,local.settings,parameterSchema)})}
-            loraContent={<><LoraResources items={local.requirements.loras} model={local.model} family="anima" target={target} frozen={savedWorkflowSnapshot}
+            loraContent={<LoraResources items={local.requirements.loras} model={local.model} family="anima" target={target} frozen={savedWorkflowSnapshot}
               disabled={Boolean(busy||pending||conflict)} onEditSnapshot={currentWorkflowTarget?adoptCurrentWorkflow:undefined}
-              preparation={loraPrep} onChange={loras=>edit({requirements:{...local.requirements,loras}})}/>
-              {target&&<details className="lora-remote-mapping"><summary>服务器文件与映射</summary>
+              preparation={loraPrep} onChange={loras=>edit({requirements:{...local.requirements,loras}})}/>} />}
+          <details className="studio-advanced-ops">
+            <summary>高级：云端模型目录与服务器映射</summary>
+            <div className="studio-advanced-ops__body">
+              {remoteEnabled&&configuration&&<CloudModelCatalogPanel
+                environmentId={executionPolicy.mode==="pinned"?executionPolicy.environmentId:null}
+                environmentName={executionPolicy.mode==="pinned"?environments.find(item=>item.id===executionPolicy.environmentId)?.display_name:undefined}
+                configuration={configuration} schema={parameterSchema} disabled={Boolean(busy||pending||conflict)}
+                onChange={next=>edit({settings:settingsFromConfiguration(next,local.settings,parameterSchema)})}
+                onMappingApplied={()=>setMappingEpoch(value=>value+1)} onEnvironmentRefreshed={loraPrep.retry}/>}
+              {target&&<div className="lora-remote-mapping">
                 <button type="button" onClick={()=>{setResourceCheck(true);setMappingEpoch(value=>value+1);}}>检查当前环境资源与 LoRA 映射</button>
                 {Boolean(availability?.resource_requirements?.length)&&<LoraMappingPanel key={JSON.stringify(availability?.resource_requirements)} remote={executionPolicy.mode==="pinned"?executionPolicy.environmentId:target.remote_profile_id} workflow={target.workflow_profile_id} resources={availability!.resource_requirements!} disabled={Boolean(busy||pending||conflict)} onSaved={()=>setMappingEpoch(value=>value+1)}/>}
-              </details>}
-            </>} />}
+              </div>}
+              {executionPolicy.mode==="pinned"&&<div className="studio-env-rebuilt">
+                <button type="button" disabled={Boolean(busy||conflict)} onClick={()=>void act("标记环境重建",async()=>{await markEnvironmentRebuilt(executionPolicy.environmentId);setNotice("已清除旧环境验证，请重新确认当前实例的资源。");})}>此环境已重建</button>
+                <small>更换或重启云端实例后，点击此项重置旧验证缓存。</small>
+              </div>}
+              {availability?.message&&<p role="status">{availability.message}</p>}
+            </div>
+          </details>
           {!target&&<p><Link to="/workflows">配置创作工作流</Link> · <Link to="/settings">添加运行环境</Link></p>}
-          {availability?.message&&<p role="status">{availability.message}</p>}
         </fieldset>}
         generationBar={<div className="studio-generation-bar">
           {!showPendingEnvironment&&executionEnvironmentControl}
           <div className="studio-generation-action"><span role="status" id="conversation-generation-reason">{generationReason||"使用当前提示词与参数生成"}</span>
-            {(parameterEditsPending || !configurationValid)&&<button type="button" onClick={()=>{setHistoryOpen(false);setParameterRequestKey(value=>value+1);}}>{parameterEditsPending?"确认生成参数":"查看无效参数"}</button>}
+            {(parameterEditsPending || !configurationValid)&&<button type="button" onClick={()=>{setHistoryOpen(false);setParameterRequestKey(value=>value+1);}}>查看无效参数</button>}
             <button className="conversation-generate" aria-describedby="conversation-generation-reason" disabled={Boolean(generationReason)} onClick={()=>void generate()}>生成图片</button>
           </div>
         </div>}
         composer={<div className="studio-composer">
           <div className="studio-rewrite-actions">
             <RewriteModeSelector value={local.mode} onChange={mode => edit({mode})} disabled={Boolean(busy || pending || conflict)} />
-            <button type="button" className="studio-bold-rewrite" aria-label="大胆重构"
-              title="探索新的构图、用光和背景，先预览改动再决定是否采用"
-              disabled={Boolean(busy||pending||pendingRecoveryBlocked||proposal||conflict||llmUnavailableReason||adviceBusy)||!local.positive.trim()}
-              onClick={()=>void previewTurn("bold_rewrite")}>大胆重构 <small>先预览</small></button>
+            <div className="studio-rewrite-right">
+              <button type="button" className="studio-bold-rewrite" aria-label="灵感重构"
+                title="换个导演思路重排构图、用光和氛围，先弹窗预览再决定是否采用"
+                disabled={Boolean(busy||pending||pendingRecoveryBlocked||proposal||conflict||llmUnavailableReason||adviceBusy)||!local.positive.trim()}
+                onClick={()=>void previewTurn("bold_rewrite")}>灵感重构 <small>先预览</small></button>
+            </div>
           </div>
-          <div className="conversation-field-heading"><label htmlFor="conversation-delta">这次想怎么改？</label><span className="conversation-muted">{local.delta.trim()?"意见尚未应用；直接生图仍使用当前提示词":"输入修改意见，再更新提示词"}</span></div>
-          <div className="conversation-studio__composer-row"><textarea id="conversation-delta" rows={2} maxLength={4000} value={local.delta} disabled={Boolean(pending||conflict)} onChange={event=>edit({delta:event.target.value})} placeholder="描述人物、动作、场景，或这次希望改变的地方"/>
+          <div className="conversation-field-heading studio-delta-heading">
+            <div className="studio-delta-heading__left">
+              <label htmlFor="conversation-delta">这次想怎么改？</label>
+              {local.delta.trim() && <span className="studio-delta-pill" title="意见尚未应用；直接生图仍使用当前提示词">意见待应用</span>}
+            </div>
+            <div className="studio-delta-tools">
+              {local.delta.includes("\n") && <button type="button" className="studio-delta-tool-btn" disabled={Boolean(pending||conflict)} title="将多行粘贴文字合并为紧凑单行" onClick={()=>edit({delta:flattenLineBreaks(local.delta)})}>合并换行</button>}
+              {local.delta.trim() && <button type="button" className="studio-delta-tool-btn" disabled={Boolean(pending||conflict)} onClick={()=>edit({delta:""})}>清空</button>}
+              <button type="button" className="studio-delta-tool-btn" disabled={Boolean(pending||conflict)} title="弹出宽屏大编辑器，方便粘贴与删改多行内容" onClick={()=>setShowDeltaModal(true)}><ArrowsOutSimple size={13} aria-hidden="true" />放大编辑</button>
+            </div>
+          </div>
+          <div className="conversation-studio__composer-row">
+            <textarea
+              ref={deltaRef}
+              id="conversation-delta"
+              rows={2}
+              maxLength={4000}
+              value={local.delta}
+              disabled={Boolean(pending||conflict)}
+              onChange={event=>edit({delta:event.target.value})}
+              onKeyDown={event=>{
+                if((event.ctrlKey||event.metaKey)&&event.key==="Enter"&&!busy&&!pending&&!conflict&&!llmUnavailableReason&&local.delta.trim()){
+                  event.preventDefault();
+                  void turn(false);
+                }
+              }}
+              placeholder="描述人物、动作、氛围或修改意见（支持多行粘贴自动增高，Ctrl+Enter 快速更新）"
+            />
             <div className="conversation-studio__buttons">
               <button className="conversation-update" disabled={Boolean(busy||pending||pendingRecoveryBlocked||proposal||conflict||llmUnavailableReason||adviceBusy||unsavedEmptyPrompt)||(!local.delta.trim()&&!canCompileRequirements&&!local.positive.trim())} onClick={()=>void turn(!local.delta.trim())}>更新提示词</button>
               <button className="conversation-studio__combined" disabled={Boolean(executionReason||proposal||llmUnavailableReason||adviceBusy||unsavedEmptyPrompt)||!local.delta.trim()} onClick={()=>void turn(false,true)}>更新并生图</button>
             </div>
           </div>
-          <div className="conversation-studio__composer-meta">
+          <div className="conversation-studio__composer-meta studio-llm-bar">
             <Link to="/references">从参考借用</Link>
-            <details className="studio-llm-options"><summary>改词模型 · {thinking.current?.model||"尚未配置"}</summary>              <div className="conversation-thinking-control">
-                <button type="button" role="switch" aria-label="深度思考" aria-checked={thinking.enabled} aria-describedby="conversation-thinking-status"
-                  disabled={Boolean(busy || pending || adviceBusy || llmSettingsBusy || thinking.loading || thinking.saving || !thinking.current?.service || !thinking.current.model)}
-                  onClick={() => void thinking.toggle()}>
-                  <span aria-hidden="true" className="conversation-thinking-indicator" />
-                  深度思考：{thinking.saving ? "保存中…" : thinking.loading ? "读取中…" : !thinking.current ? "状态未读取"
-                    : thinking.mode === "unverified" ? `${thinking.enabled ? "开" : "关"}（待确认）` : thinking.enabled ? "开" : thinking.mode === "required" ? "关（需开启）" : "关"}
-                </button>
-                {thinking.current && <span className="conversation-thinking-model" title={thinking.current.model}>{thinking.current.model || "尚未选择模型"}</span>}
-                <button type="button" aria-expanded={showLlmSettings} aria-controls="conversation-llm-settings" disabled={Boolean(busy || adviceBusy || thinking.saving || llmSettingsBusy)} onClick={() => setShowLlmSettings(value => !value)}><GearSix size={15} aria-hidden="true" />LLM 设置</button>
-              </div>
-            <div id="conversation-thinking-status" className="conversation-thinking-status">
-              <span>{llmUnavailableReason || (thinking.mode === "unverified" ? `思考开关尚未验证。${thinking.message}` : thinking.mode === "required" ? thinking.message : "用于更新提示词和给我建议；开启后可能需要更久。")}</span>
-              {thinking.error && <span role="alert">{thinking.error}</span>}
-              {!thinking.current && !thinking.loading && <button type="button" onClick={() => void thinking.refresh()}>重新读取配置</button>}
-            </div>
-</details>
-
+            <span className="studio-llm-bar__model" title={thinking.current?.model || "尚未配置改词模型"}>
+              模型：{thinking.current?.model || "未配置"}
+            </span>
+            <button type="button" role="switch" className="studio-llm-bar__think" aria-label="深度思考" aria-checked={thinking.enabled}
+              title={llmUnavailableReason || (thinking.mode === "unverified" ? `思考开关尚未验证。${thinking.message}` : thinking.mode === "required" ? thinking.message : "按需开关改词模型深度思考")}
+              disabled={Boolean(busy || pending || adviceBusy || llmSettingsBusy || thinking.loading || thinking.saving || !thinking.current?.service || !thinking.current.model)}
+              onClick={() => void thinking.toggle()}>
+              <span aria-hidden="true" className="conversation-thinking-indicator" />
+              思考：{thinking.saving ? "保存中…" : thinking.loading ? "读取中…" : !thinking.current ? "未读取"
+                : thinking.enabled ? "开" : thinking.mode === "required" ? "需开启" : "关"}
+            </button>
+            <button type="button" className="studio-llm-bar__settings" aria-expanded={showLlmSettings} aria-controls="conversation-llm-settings"
+              disabled={Boolean(busy || adviceBusy || thinking.saving || llmSettingsBusy)} onClick={() => setShowLlmSettings(value => !value)}>
+              <GearSix size={14} aria-hidden="true" />LLM 设置
+            </button>
+            {thinking.error && <span role="alert" className="studio-llm-bar__error">{thinking.error}</span>}
+            {!thinking.current && !thinking.loading && <button type="button" className="studio-delta-tool-btn" onClick={() => void thinking.refresh()}>重读配置</button>}
           </div>
           {llmUnavailableReason&&<p className="conversation-warning">{llmUnavailableReason}<button onClick={()=>setShowLlmSettings(true)}>配置改词模型</button></p>}
         </div>}
       />
     </>}
   </section>;
-}
-
-function SourceRunPreview({runId}: {runId: string}) {
-  const [source, setSource] = useState<GenerationRunRecord | null>(null), [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    void apiRequest<GenerationRunRecord>(`/api/v3/generation-runs/${encodeURIComponent(runId)}`, {signal: controller.signal})
-      .then(value => {if (!controller.signal.aborted) setSource(value);})
-      .catch(caught => {if (!controller.signal.aborted) setError((caught as Error).message);});
-    return () => controller.abort();
-  }, [runId]);
-  return <details className="conversation-source-image" open><summary>来源图片 · 本会话沿用了这批图片的条件</summary>
-    <p className="conversation-muted">这是继续创作的起点；下方显示本会话的新结果。</p>
-    {source && <RunPreview run={source} />}{error && <p role="alert">{error}<Link to="/gallery">在画廊查看来源图片</Link></p>}
-    {!source && !error && <p>正在读取来源图片…</p>}
-  </details>;
 }
 
 export function RunPreview({run, showStatus = true}: {run: GenerationRunRecord; showStatus?: boolean}) {

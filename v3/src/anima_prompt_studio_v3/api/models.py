@@ -616,8 +616,9 @@ class GalleryStateRequest(GalleryPathsRequest):
 
 
 class GalleryProcessRequest(GalleryPathsRequest):
-    operation: Literal["regenerate", "upscale"]
+    operation: Literal["regenerate", "upscale", "upscale_refine"]
     count: int = Field(default=1, ge=1, le=4)
+    denoise: float = Field(default=0.35, ge=0.15, le=0.75)
 
 
 class GalleryProcessActionRequest(ApiModel):

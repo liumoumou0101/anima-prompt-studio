@@ -10,7 +10,7 @@ type MergeResult = ReturnType<typeof mergeConversation>;
 export function WorkbenchHeader({
   record, local, workspaces, archived, busy, pending, draftAtRisk, proposal, conflict, dirty,
   storageWarning, sessionSearch, moreSessions, rename, showLlmToggle, showLlmSettings,
-  adviceBusy, thinkingSaving, llmSettingsBusy,
+  adviceBusy, thinkingSaving, llmSettingsBusy, context,
   onSelectSession, onSearchChange, onSearch, onArchivedChange, onLoadMore,
   onStartRename, onRenameChange, onSaveRename, onCancelRename, onArchive,
   onToggleLlmSettings, onStartNew,
@@ -34,6 +34,7 @@ export function WorkbenchHeader({
   adviceBusy: boolean;
   thinkingSaving: boolean;
   llmSettingsBusy: boolean;
+  context?: ReactNode;
   onSelectSession: (id: string) => void;
   onSearchChange: (value: string) => void;
   onSearch: () => void;
@@ -48,11 +49,11 @@ export function WorkbenchHeader({
   onStartNew: () => void;
 }) {
   return (
-    <header className={`conversation-heading${record && !archived ? " has-session" : ""}`}>
+    <header className={`conversation-heading${record && !archived ? " has-session" : ""}${context ? " has-context" : ""}`}>
       <div className="conversation-title">
         <h1 className={record && !archived ? "conversation-sr-only" : undefined}>{record?.title || "开始创作"}</h1>
         <div className="conversation-session-select">
-          <ChatCircleDots size={19} aria-hidden="true" />
+          <ChatCircleDots size={18} aria-hidden="true" />
           <select
             aria-label={archived ? "恢复已归档会话" : "打开已有会话"}
             title={archived ? "恢复已归档会话" : "切换会话"}
@@ -66,12 +67,15 @@ export function WorkbenchHeader({
           </select>
         </div>
         {record && (
-          <span className="conversation-save-state" title="修改自动保留为草稿；更新提示词和生成图片时自动保存所需内容。">
-            {storageWarning ? "草稿保存需注意" : dirty || local?.delta.trim() ? "草稿已保留" : "已保存"}
+          <span
+            className={`conversation-save-state${storageWarning ? " is-warning" : dirty || local?.delta.trim() ? " is-draft" : " is-saved"}`}
+            title="修改自动保留为草稿；更新提示词和生成图片时自动保存所需内容。"
+          >
+            {storageWarning ? "草稿需注意" : dirty || local?.delta.trim() ? "草稿" : "已保存"}
           </span>
         )}
         <details className="conversation-session-tools">
-          <summary>查找与管理</summary>
+          <summary title="查找、重命名或归档会话">管理</summary>
           <div className="conversation-session-tools__panel">
             <div className="conversation-actions">
               <input aria-label="搜索会话" value={sessionSearch} onChange={event => onSearchChange(event.target.value)} onKeyDown={event => {if (event.key === "Enter") onSearch();}} placeholder="按会话名称搜索" />
@@ -95,13 +99,14 @@ export function WorkbenchHeader({
           </div>
         </details>
       </div>
+      {context && <div className="conversation-heading__context">{context}</div>}
       <div className="conversation-actions conversation-toolbar">
         {showLlmToggle && (
           <button aria-expanded={showLlmSettings} aria-controls="conversation-llm-settings" disabled={Boolean(busy || adviceBusy || thinkingSaving || llmSettingsBusy)} onClick={onToggleLlmSettings}>
-            <GearSix size={17} aria-hidden="true" />LLM 设置
+            <GearSix size={16} aria-hidden="true" />LLM 设置
           </button>
         )}
-        <button className="conversation-new" disabled={Boolean(busy || pending || draftAtRisk)} onClick={onStartNew}><Plus size={16} aria-hidden="true" />新会话</button>
+        <button className="conversation-new" disabled={Boolean(busy || pending || draftAtRisk)} onClick={onStartNew}><Plus size={15} aria-hidden="true" />新会话</button>
       </div>
     </header>
   );
@@ -152,7 +157,7 @@ export function ConflictPanel({
 
 export function PendingSubmissionPanel({
   pending, showPendingEnvironment, pendingState, executionEnvironmentControl, optionalRequests, busy,
-  onQueryCurrent, onQueryDirect, onForgetDirect,
+  onQueryCurrent, onDiscardCurrent, onQueryDirect, onForgetDirect,
 }: {
   pending: boolean;
   showPendingEnvironment: boolean;
@@ -161,6 +166,7 @@ export function PendingSubmissionPanel({
   optionalRequests: {key: string; body: string}[];
   busy: boolean;
   onQueryCurrent: () => void;
+  onDiscardCurrent?: () => void;
   onQueryDirect: (request: {key: string; body: string}) => void;
   onForgetDirect: (request: {key: string; body: string}) => void;
 }) {
@@ -171,7 +177,7 @@ export function PendingSubmissionPanel({
           {showPendingEnvironment ? (
             <><strong>{pendingState === "resolving" ? "正在检查本次生成" : "本次生成尚未接受"}</strong>{executionEnvironmentControl}</>
           ) : (
-            <><p>上次生成请求的接受结果尚未确认。请先查询原请求。</p><button disabled={busy} onClick={onQueryCurrent}>查询本次提交</button></>
+            <><p>上次生成请求的接受结果尚未确认，可查询原请求或直接忽略继续编辑。</p><div className="conversation-actions"><button disabled={busy} onClick={onQueryCurrent}>查询本次提交</button>{onDiscardCurrent && <button type="button" disabled={busy} onClick={onDiscardCurrent}>忽略并继续编辑</button>}</div></>
           )}
         </section>
       )}
@@ -192,15 +198,15 @@ export function PendingSubmissionPanel({
 }
 
 export function LayerRequirementsEditor({
-  layers, onLayerChange,
+  layers, onLayerChange, embedded = false,
 }: {
   layers: RequirementLayers;
   onLayerChange: <K extends LayerName>(name: K, patch: Partial<RequirementLayers[K]>) => void;
+  embedded?: boolean;
 }) {
   const generalTags = layers.subject.general_tags || [];
-  return (
-    <details>
-      <summary>分层画面要求与锁定</summary>
+  const lockedCount = Object.values(layers).filter(item => item.locked).length;
+  const body = <>
       <div aria-label="明确选择的普通标签">
         <strong>已选普通标签 · {generalTags.length} / 64</strong>
         {generalTags.map(tag => (
@@ -211,7 +217,7 @@ export function LayerRequirementsEditor({
         ))}
       </div>
       <p className="conversation-muted">
-        这里锁定整组中文要求。只想保留人物特征，同时修改服装或动作时，可在提示词页固定相应英文片段。已锁定 {Object.values(layers).filter(item => item.locked).length} 组。
+        这里锁定整组中文要求。只想保留人物特征，同时修改服装或动作时，可在提示词页固定相应英文片段。已锁定 {lockedCount} 组。
       </p>
       {(Object.keys(layerLabels) as LayerName[]).map(name => (
         <div className="conversation-layer" key={name}>
@@ -241,6 +247,11 @@ export function LayerRequirementsEditor({
           {name === "composition" && <label>景别<input value={layers.composition.shot} onChange={event => onLayerChange("composition", {shot: event.target.value})} /></label>}
         </div>
       ))}
+  </>;
+  return (
+    <details open={embedded || undefined} className={embedded ? "conversation-layer-requirements is-embedded" : undefined}>
+      <summary>分层画面要求与锁定</summary>
+      {body}
     </details>
   );
 }

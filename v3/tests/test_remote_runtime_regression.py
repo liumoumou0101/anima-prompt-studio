@@ -143,11 +143,13 @@ def test_result_organizer_sanitizes_and_writes_reproducible_sidecars(tmp_path):
     assert local_path.is_file()
     assert local_path.read_bytes() == b"fake-png"
     assert tmp_path.resolve() in local_path.resolve().parents
+    assert local_path.parent.parent == tmp_path
     assert ":" not in local_path.name and "?" not in local_path.name
-    manifest = json.loads((local_path.parent / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads(organizer.manifest_path(run).read_text(encoding="utf-8"))
     assert manifest["generation_run"]["request_json"]["resolved_seed"] == 42
     assert manifest["generation_run"]["state"] == "downloading"
-    assert (local_path.parent / "workflow_api.json").is_file()
+    assert organizer.workflow_path(run).is_file()
+    assert not (local_path.parent / "manifest.json").exists()
     assert sanitize_path_segment("CON") == "_CON"
 
     duplicate = organizer.save_artifact(
@@ -446,7 +448,7 @@ def test_execution_coordinator_completes_full_fake_remote_flow(tmp_path):
     assert Path(result.artifacts[0].local_path).read_bytes() == b"generated"
     assert GenerationRunState.RUNNING in updates
     assert updates[-1] == GenerationRunState.COMPLETED
-    manifest = json.loads((Path(result.run.output_dir) / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads((tmp_path / ".anima_meta" / f"{result.run.id}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["generation_run"]["state"] == "completed"
     timing = manifest["generation_run"]["request_json"]["execution_timings"][0]
     assert set(timing) == {"ssh_open_ms", "environment_ms", "compile_ms",
@@ -488,7 +490,7 @@ def test_batch_generation_renders_downloads_and_records_every_image(tmp_path):
     assert result.run.actual_workflow["5"]["inputs"]["batch_size"] == 3
     assert len(result.artifacts) == 3
     assert all(Path(artifact.local_path).is_file() for artifact in result.artifacts)
-    manifest = json.loads((Path(result.run.output_dir) / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads((tmp_path / ".anima_meta" / f"{result.run.id}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["prompt_job"]["batch_size"] == 3
     assert len(manifest["artifacts"]) == 3
 

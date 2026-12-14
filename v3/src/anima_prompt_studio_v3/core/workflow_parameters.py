@@ -10,10 +10,10 @@ from anima_prompt_studio.domain.execution_models import HIRES_FIX_WORKFLOW_KIND
 BASE_FIELDS = {
     "width": ("宽度", "integer", 896, 64, 8192, 8, "common"),
     "height": ("高度", "integer", 1152, 64, 8192, 8, "common"),
-    "steps": ("Steps", "integer", 35, 1, 200, 1, "sampling"),
-    "cfg": ("CFG", "number", 4.5, 0, 30, .1, "sampling"),
-    "sampler": ("Sampler", "string", "euler", None, None, None, "sampling"),
-    "scheduler": ("Scheduler", "string", "normal", None, None, None, "sampling"),
+    "steps": ("Steps", "integer", 30, 1, 200, 1, "sampling"),
+    "cfg": ("CFG", "number", 4.0, 0, 30, .1, "sampling"),
+    "sampler": ("Sampler", "string", "er_sde", None, None, None, "sampling"),
+    "scheduler": ("Scheduler", "string", "simple", None, None, None, "sampling"),
     "seed": ("Seed", "seed", "-1", "-1", "9223372036854775807", None, "common"),
     "batch_size": ("张数", "integer", 1, 1, 100, 1, "common"),
 }
@@ -52,7 +52,9 @@ def build_workflow_parameter_schema(profile):
         computed = isinstance(value, (list, dict, bool))
         fixed = computed and key not in {"width", "height"}
         if not computed:
-            default = str(value) if kind == "seed" else value
+            # ComfyUI workflow JSONs store placeholder 0 in KSampler.seed;
+            # keep "-1" (random) as the schema default so restoring or rebasing never locks seed to 0.
+            default = "-1" if kind == "seed" else value
         field = {"key":key,"label":label,"type":kind,"default":default,"group":group,
                  "binding":{"node_id":binding.node_id,"input_name":binding.input_name}}
         if minimum is not None:

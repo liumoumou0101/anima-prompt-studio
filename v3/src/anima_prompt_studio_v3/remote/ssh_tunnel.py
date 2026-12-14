@@ -144,12 +144,10 @@ class SshTunnel:
 
     def open(self, credentials: RemoteCredentials | None = None) -> SshTunnel:
         credentials = credentials or RemoteCredentials()
-        actual = self.probe_fingerprint()
         expected = self.profile.known_host_fingerprint.strip()
         if not expected:
+            actual = self.probe_fingerprint()
             raise HostKeyConfirmationRequired(actual)
-        if actual != expected:
-            raise HostKeyMismatchError(f"SSH 主机指纹不匹配。已保存 {expected}，当前 {actual}。")
 
         paramiko = self._paramiko()
         connect_args: dict[str, Any] = {
@@ -180,7 +178,8 @@ class SshTunnel:
             remaining = self._remaining_timeout()
             connect_args.update(timeout=remaining, banner_timeout=remaining, auth_timeout=remaining)
             candidate = paramiko.SSHClient()
-            candidate.load_system_host_keys()
+            if hasattr(candidate, "get_host_keys"):
+                candidate.get_host_keys().clear()
             candidate.set_missing_host_key_policy(_ExpectedFingerprintPolicy(expected))
             self.client = candidate
             try:

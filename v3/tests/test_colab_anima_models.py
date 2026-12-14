@@ -15,12 +15,12 @@ from anima_prompt_studio_v3.storage.runtime_repository import SQLiteRepository
 
 
 BASELINES = [
-    ('anima_base_v1', 'v3_base_v1', 35, 4.5, 'er_sde', 'normal'),
-    ('anima_aesthetic_v1_1', 'v3_aesthetic_v1_1', 35, 4.5, 'euler', 'normal'),
-    ('anima_turbo_v1_1', '23_Turbo_v1.1', 10, 1.0, 'er_sde', 'simple'),
+    ('anima_base_v1', 'v3_base_v1', 30, 4.0, 'er_sde', 'simple'),
+    ('anima_aesthetic_v1_1', 'v3_aesthetic_v1_1', 30, 4.0, 'er_sde', 'simple'),
+    ('anima_turbo_v1_1', '23_Turbo_v1.1', 10, 1.0, 'euler', 'simple'),
     ('animayume_v1_0_final', '24_AnimaYume_v1.0_Final', 30, 5.5, 'euler_ancestral', 'normal'),
     ('miaomiao_harem_anima_v1_6', '25_MiaoMiao_Harem_ANIMA_v1.6', 30, 4.5, 'euler', 'normal'),
-    ('wai_anima_v1_0', 'v3_wai_anima_v1_0', 25, 4.5, 'euler_ancestral', 'normal'),
+    ('wai_anima_v1_0', 'v3_wai_anima_v1_0', 28, 4.0, 'er_sde', 'simple'),
 ]
 
 
@@ -40,9 +40,12 @@ def test_wai_registry_recipe_and_compiled_assets(tmp_path):
     assert 'model_shift' not in workflow.bindings
     contract = build_workflow_recipe_contract(workflow)
     assert contract['default_recipe_id'] == 'wai_baseline'
-    assert contract['stages'] == [dict(id='base', display_name='WAI ANIMA 单阶段', steps=25, cfg=4.5, sampler='euler_ancestral', scheduler='normal')]
+    assert contract['stages'] == [dict(id='base', display_name='WAI ANIMA 单阶段', steps=28, cfg=4.0, sampler='er_sde', scheduler='simple')]
     graph = V3WorkflowCompiler().render(prepare(model.id), workflow, RemoteProfile(id='test', display_name='test', ssh_host='localhost', ssh_user='test'), model.id, 'test').workflow
     assert graph['1']['inputs']['unet_name'] == 'waiANIMA_v10Base10.safetensors'
+    assert graph['2']['class_type'] == 'ModelSamplingAuraFlow'
+    assert graph['2']['inputs']['shift'] == 3.0
+    assert graph['7']['inputs']['model'] == ['2', 0]
     assert graph['3']['inputs']['clip_name'] == 'qwen_3_06b_base.safetensors'
     assert graph['8']['inputs']['vae_name'] == 'qwen_image_vae.safetensors'
     assert graph['7']['inputs']['seed'] == 42

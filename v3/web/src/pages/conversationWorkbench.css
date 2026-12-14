@@ -190,8 +190,6 @@
 .conversation-image-compare > div { min-width:0; }
 .conversation-image-compare h3 { font-size:14px; }
 .conversation-image-compare img { max-width:100%; }
-.conversation-generation-footer { position:fixed; left:220px; right:24px; bottom:12px; max-height:110px; overflow-y:auto; padding:12px 16px; border:1px solid var(--line-bright); border-radius:7px; background:var(--panel); box-shadow:0 4px 20px var(--shadow-color); grid-template-columns:minmax(0,1fr) auto; }
-.conversation-workbench { padding-bottom:145px; }
 .conversation-heading h1 { font-size:22px; }
 .conversation-workbench .conversation-supporting-controls { padding:10px 0 14px; }
 @media (max-width:650px) {
@@ -261,20 +259,7 @@
 .conversation-thinking-status { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-top:-8px; font-size:11px; color:var(--muted); }
 .conversation-thinking-status [role='alert'] { color:var(--danger); }
 .conversation-workbench .conversation-thinking-status button { padding:2px 6px; min-height:24px; font-size:11px; }
-@media (min-width:951px) {
- .conversation-workbench { padding-bottom:150px; }
- .conversation-generation-footer { position:fixed; z-index:25; left:calc(196px + 24px); right:24px; bottom:16px; max-height:calc(50vh - 24px); overflow-y:auto; margin:0; padding:14px 18px; border:1px solid var(--line-bright); border-radius:7px; background:var(--panel); box-shadow:0 4px 24px var(--shadow-color); }
- .conversation-workbench :is(input,textarea,select,button,summary,[tabindex]) { scroll-margin-bottom:150px; }
-}
-@media (max-width:1140px) and (min-width:951px) {
- .conversation-generation-footer { gap:10px; padding:12px; }
- .conversation-dock-actions { gap:6px; }
- .conversation-workbench .conversation-dock-actions > button { padding-inline:10px; font-size:13px; }
-}
 @media (max-width:950px) {
- .conversation-generation-footer { position:static; max-height:none; overflow:visible; margin-top:16px; box-shadow:none; grid-template-columns:minmax(0,1fr); }
- .conversation-dock-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
  .conversation-thinking-control { align-items:stretch; }
  .conversation-thinking-model { max-width:100%; text-align:center; }
- .conversation-workbench .conversation-dock-actions .conversation-generate { width:100%; }
 }

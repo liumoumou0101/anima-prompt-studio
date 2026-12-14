@@ -22,10 +22,15 @@ const officialWorkflowNames: Record<string, string> = {
   v3_aesthetic_v1_1: "ANIMA Aesthetic v1.1 · 基础版",
   v3_anima_2_9b_preview_v1: "Anima 2.9B Preview v1 · 作者参数基线",
   v3_animayume_v1_5_base: "AnimaYume v1.5 Base · 作者参数基线",
+  v3_wai_anima_v1_0: "WAI ANIMA v1.0 · 基础生成",
+  v3_moss_image_sft_int8: "MOSS Image SFT INT8 · 中文原文",
+  v3_moss_mj_merge_int8: "MOSS Image MJ 融合版 · Base+SFT INT8",
 };
 
 // Translate only exact packaged notes. Extended or user-authored notes stay intact.
 const officialWorkflowNotes: Record<string, string> = {
+  "Packaged verified ANIMA Turbo v1.1 baseline. Uses 10 steps, CFG 1, euler, simple scheduler, and no legacy Turbo LoRA.":
+    "ANIMA Turbo v1.1 基础版采用 10 步、CFG 1、euler 采样器和 simple 调度器，不使用旧版 Turbo LoRA。",
   "Packaged verified ANIMA Turbo v1.1 baseline. Uses 10 steps, CFG 1, er_sde, simple scheduler, and no legacy Turbo LoRA.":
     "ANIMA Turbo v1.1 基础版采用 10 步、CFG 1、er_sde 采样器和 simple 调度器，不使用旧版 Turbo LoRA。",
   "Packaged community optimization for ANIMA Turbo v1.1. Requires the verified NAG and Layer Replay custom nodes on the ComfyUI host.":

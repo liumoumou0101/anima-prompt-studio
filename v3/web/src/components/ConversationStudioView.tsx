@@ -11,6 +11,8 @@ export interface ConversationStudioViewProps {
   history?: ReactNode;
   context?: ReactNode;
   generationBar?: ReactNode;
+  resultsTools?: ReactNode;
+  settingsTools?: ReactNode;
   historyOpen: boolean;
   onOpenHistory?: () => void;
   onCloseHistory: () => void;
@@ -22,6 +24,7 @@ export interface ConversationStudioViewProps {
 
 /** Stable slots share one responsive shell; viewing parameters never replaces the editor. */
 export function ConversationStudioView({editor, results, settings, composer, auxiliary, history, context, generationBar,
+  resultsTools, settingsTools,
   historyOpen, onOpenHistory, onCloseHistory, busy = false, activeView = "images", resultRequestKey, parameterRequestKey}: ConversationStudioViewProps) {
   const [view, setView] = useState(activeView);
   const [inspector, setInspector] = useState<"results" | "parameters">("results");
@@ -71,11 +74,15 @@ export function ConversationStudioView({editor, results, settings, composer, aux
         <footer className="conversation-studio__composer" aria-label="修改意见与生成操作">{composer}</footer>
       </section>
       <aside className="conversation-studio__inspector" id={`${id}-images`} aria-label="结果与创作条件">
-        <nav className="conversation-studio__inspector-tabs" aria-label="查看结果、参数或版本">
-          <button type="button" aria-pressed={!historyOpen && inspector === "results"} aria-controls={`${id}-results`} onClick={() => selectInspector("results")}><ImageSquare size={17} aria-hidden="true" />结果</button>
-          <button type="button" aria-label="生成参数" aria-pressed={!historyOpen && inspector === "parameters"} aria-controls={`${id}-parameters`} onClick={() => selectInspector("parameters")}><SlidersHorizontal size={17} aria-hidden="true" />参数</button>
-          <button type="button" aria-label="创作记录" title="创作记录：版本与历史图片" aria-pressed={historyOpen} aria-controls={`${id}-history`} onClick={onOpenHistory}><ClockCounterClockwise size={17} aria-hidden="true" />记录</button>
-        </nav>
+        <div className="conversation-studio__inspector-bar">
+          <nav className="conversation-studio__inspector-tabs" aria-label="查看结果、参数或版本">
+            <button type="button" aria-pressed={!historyOpen && inspector === "results"} aria-controls={`${id}-results`} onClick={() => selectInspector("results")}><ImageSquare size={16} aria-hidden="true" />结果</button>
+            <button type="button" aria-label="生成参数" aria-pressed={!historyOpen && inspector === "parameters"} aria-controls={`${id}-parameters`} onClick={() => selectInspector("parameters")}><SlidersHorizontal size={16} aria-hidden="true" />参数</button>
+            <button type="button" aria-label="创作记录" title="创作记录：版本与历史图片" aria-pressed={historyOpen} aria-controls={`${id}-history`} onClick={onOpenHistory}><ClockCounterClockwise size={16} aria-hidden="true" />记录</button>
+          </nav>
+          {!historyOpen && inspector === "results" && resultsTools && <div className="conversation-studio__inspector-tools">{resultsTools}</div>}
+          {!historyOpen && inspector === "parameters" && settingsTools && <div className="conversation-studio__inspector-tools">{settingsTools}</div>}
+        </div>
         <section className="conversation-studio__results" id={`${id}-results`} aria-label="生成结果" hidden={historyOpen || inspector !== "results"}>{results}</section>
         <section ref={settingsRegion} tabIndex={-1} className="conversation-studio__settings" id={`${id}-parameters`} aria-label="生成参数" hidden={historyOpen || inspector !== "parameters"}>{settings}</section>
         <dialog open={historyOpen} aria-modal="false" id={`${id}-history`} className="conversation-studio__history" aria-labelledby={`${id}-history-title`}

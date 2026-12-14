@@ -14,7 +14,7 @@ MODEL = "moss_image_sft_int8"
 def test_moss_family_workflow_and_raw_chinese():
     assert ModelProfileRegistry.built_in().get(MODEL).family == "moss"
     model = V3RuntimeProfiles().get_model(MODEL)
-    assert (model.steps, model.cfg, model.sampler, model.scheduler, model.default_width, model.default_height) == (25, 2.5, "er_sde", "simple", 1024, 1024)
+    assert (model.steps, model.cfg, model.sampler, model.scheduler, model.default_width, model.default_height) == (30, 3.0, "euler", "sgm_uniform", 1024, 1024)
     workflow = next(w for w in packaged_workflow_profiles() if w.id == "v3_moss_image_sft_int8")
     prepared = CandidateToPromptJobAdapter().prepare_direct(positive_prompt='宫廷肖像，牌子写着“春天”', negative_prompt='不要眼镜', model_profile_id=MODEL)
     graph = V3WorkflowCompiler().render(prepared.job, workflow, RemoteProfile(id="test", display_name="test", ssh_host="localhost", ssh_user="test"), MODEL, "abc").workflow
@@ -31,19 +31,41 @@ def test_moss_rejects_non_16_dimensions(width,height):
     with pytest.raises(ValueError, match="16"):
         CandidateToPromptJobAdapter().prepare_direct(positive_prompt="中文", model_profile_id=MODEL, settings=GenerationSettings(width=width,height=height))
 
-@pytest.mark.parametrize("mode", ["polish", "expand"])
+@pytest.mark.parametrize("mode", ["polish", "expand", "mj_film"])
 def test_assist_preserves_chinese_quotes_negative_and_instructions(monkeypatch, mode):
     moss = importlib.import_module("anima_prompt_studio_v3.api.moss")
     from anima_prompt_studio_v3.prompt_assistant.services.llm import LLMService
     async def complete(**kwargs):
         instruction = kwargs["messages"][0]["content"]
         assert "中文" in instruction and mode in instruction
-        assert ("不增加" if mode == "polish" else "适量") in instruction
+        expected_marker = "不增加" if mode == "polish" else ("取证—落位—成像" if mode == "mj_film" else "适量")
+        assert expected_marker in instruction
         return {"text": json.dumps({"positive": '少女举着“春天”招牌', "negative":" 不要眼镜 ", "changes":[], "warnings":[]},ensure_ascii=False)}
     monkeypatch.setattr(LLMService,"complete",complete)
     result=asyncio.run(moss.assist_prompt(moss.MossPromptAssistRequest(source_text='少女，招牌写着“春天”',negative_prompt=" 不要眼镜 ",mode=mode)))
     assert result["negative"] == " 不要眼镜 "
     assert "春天" in result["positive"] and result["mode"] == mode
+
+
+def test_assist_mj_film_applies_selected_style_layout_and_palette(monkeypatch):
+    moss = importlib.import_module("anima_prompt_studio_v3.api.moss")
+    from anima_prompt_studio_v3.prompt_assistant.services.llm import LLMService
+    seen = {}
+    async def complete(**kwargs):
+        seen["system"] = kwargs["messages"][0]["content"]
+        return {"text": json.dumps({"positive": "透明水彩淡洗少女", "negative": "", "changes": ["改为素纸淡彩"], "warnings": []}, ensure_ascii=False)}
+    monkeypatch.setattr(LLMService, "complete", complete)
+    result = asyncio.run(moss.assist_prompt(moss.MossPromptAssistRequest(
+        source_text="少女在窗边看花",
+        mode="mj_film",
+        style_preset="mj_watercolor",
+        layout_preset="edge_subject",
+        palette_preset="frost_morning",
+    )))
+    assert result["positive"] == "透明水彩淡洗少女"
+    assert "素纸淡彩" in seen["system"]
+    assert "靠边主角" in seen["system"]
+    assert "霜白清晨" in seen["system"]
 
 @pytest.mark.parametrize("positive,negative", [('少女举着春天招牌','不要眼镜'),('少女举着“春”招牌','不要眼镜'),('少女举着“春天”招牌','眼镜')])
 @pytest.mark.real_rewrite_review
@@ -99,7 +121,68 @@ def test_moss_only_baseline_recipe():
     w=next(w for w in packaged_workflow_profiles() if w.id == "v3_moss_image_sft_int8")
     c=build_workflow_recipe_contract(w)
     assert c["default_recipe_id"] == "moss_baseline"
-    assert len(c["generation_recipes"]) == 1
+    recipe_ids = [r["id"] for r in c["generation_recipes"]]
+    assert recipe_ids == ["moss_baseline", "moss_mj_film", "moss_official_50", "moss_fast"]
+
+    mj_w = next(w for w in packaged_workflow_profiles() if w.id == "v3_moss_mj_merge_int8")
+    mj_c = build_workflow_recipe_contract(mj_w)
+    assert mj_c["default_recipe_id"] == "moss_mj_film"
+    assert [r["id"] for r in mj_c["generation_recipes"]] == ["moss_mj_film", "moss_baseline", "moss_official_50", "moss_fast"]
+
+
+def test_moss_mj_merge_workflow_renders_merge_and_lora_stack(tmp_path, monkeypatch):
+    import time
+    from anima_prompt_studio_v3.core.requirements import RequirementLora
+    from anima_prompt_studio_v3.runtime.lora_catalog import LoraCatalog
+    from anima_prompt_studio_v3.runtime.workflow_catalog import WorkflowCatalog, fingerprint
+    from anima_prompt_studio_v3.storage.runtime_repository import SQLiteRepository
+
+    manager = WorkflowCatalog(tmp_path / "runtime.db")
+    remote = RemoteProfile(id="test", display_name="test", ssh_host="localhost", ssh_user="test", known_host_fingerprint="SHA256:test")
+    repo = SQLiteRepository(manager.database)
+    repo.save_remote_profile(remote)
+    repo.close()
+
+    lora_catalog = LoraCatalog(manager)
+    base = lora_catalog.profile("v3_moss_mj_merge_int8")
+    sha_a = "9a133e9b1db7a135516b8747ea4cf4e95c70d5fdec0e4e89bb5765504b8eb9dc"
+    sha_b = "1c08050f20869c0be01102118caeeaf9b3d405bd1ec529f67d80495924cbe51d"
+    lora_a = RequirementLora(logical_id="library:" + sha_a, sha256=sha_a, file_name=f"anima_library/{sha_a}.safetensors", weight=0.5)
+    lora_b = RequirementLora(logical_id="library:" + sha_b, sha256=sha_b, file_name=f"anima_library/{sha_b}.safetensors", weight=0.7)
+    monkeypatch.setattr("anima_prompt_studio_v3.runtime.lora_library.validate_library_resources", lambda *args, **kwargs: None)
+    info = {node["class_type"]: {"input": {"required": {}}} for node in base.api_workflow.values()}
+    info["LoraLoaderModelOnly"] = {"input": {"required": {"lora_name": [[lora_a.file_name, lora_b.file_name]]}}}
+    manager._write("workflow_capabilities:" + remote.id, {"checked_at": time.time(), "fingerprint": fingerprint(remote), "object_info": info})
+
+    from anima_prompt_studio_v3.runtime.generation_queue import build_generation_queue
+    queue = build_generation_queue(manager.database)
+    try:
+        prepared = CandidateToPromptJobAdapter().prepare_direct(
+            positive_prompt="雨夜街头的胶片肖像",
+            negative_prompt="塑料感皮肤",
+            model_profile_id=MODEL,
+            settings=GenerationSettings(steps=35, cfg=2.5, sampler="euler", scheduler="simple"),
+        )
+        prepared, target, resolution = queue.plan_cached(prepared, remote.id, "v3_moss_mj_merge_int8", [lora_a, lora_b])
+        resolved_profile = target.workflow_profile
+        graph = V3WorkflowCompiler().render(prepared.job, resolved_profile, remote, MODEL, "mj-run").workflow
+    finally:
+        queue.shutdown()
+    assert graph["1"]["inputs"]["unet_name"] == "moss_image_sft_int8_convrot.safetensors"
+    assert graph["11"]["inputs"]["unet_name"] == "moss_image_base_int8_convrot.safetensors"
+    assert graph["12"]["class_type"] == "MOSSMergePreset"
+    assert graph["12"]["inputs"]["base_model"] == ["11", 0]
+    assert graph["12"]["inputs"]["sft_model"] == ["1", 0]
+    assert graph["12"]["inputs"]["preset"] == "Balanced"
+    slots = [slot.node_id for slot in resolved_profile.lora_slots]
+    assert len(slots) == 2
+    assert graph[slots[0]]["inputs"]["model"] == ["12", 0]
+    assert graph[slots[0]]["inputs"]["strength_model"] == 0.5
+    assert graph[slots[1]]["inputs"]["model"] == [slots[0], 0]
+    assert graph[slots[1]]["inputs"]["strength_model"] == 0.7
+    assert graph["7"]["inputs"]["model"] == [slots[1], 0]
+    assert [b["sha256"] for b in resolution["bindings"]] == [sha_a, sha_b]
+    assert (graph["7"]["inputs"]["steps"], graph["7"]["inputs"]["cfg"], graph["7"]["inputs"]["sampler_name"], graph["7"]["inputs"]["scheduler"]) == (35, 2.5, "euler", "simple")
 
 
 def test_moss_quote_protection_handles_nested_repeated_multiline():
@@ -169,7 +252,7 @@ def test_moss_catalog_raw_intent_freezes_graph_and_replay(tmp_path,monkeypatch):
         snapshot=entry["snapshot"]
         assert snapshot["job"]["positive_prompt"] == body["source"]["positive_prompt"]
         assert snapshot["job"]["negative_prompt"] == "不要眼镜"
-        assert snapshot["job"]["generation_params"]["cfg"] == 2.5
+        assert snapshot["job"]["generation_params"]["cfg"] == 3.0
         assert snapshot["workflow"]["api_workflow"]["6"]["class_type"] == "EmptyFlux2LatentImage"
         assert snapshot["job"]["generation_params"]["width"] == 1024
         assert service.resolve(record["id"])["run_id"] == result["run_id"]

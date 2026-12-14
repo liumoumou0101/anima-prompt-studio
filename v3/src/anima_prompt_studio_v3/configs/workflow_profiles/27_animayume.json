@@ -9,7 +9,7 @@
         "weight_dtype": "default"
       },
       "_meta": {
-        "title": "ģ�ͼ��� UNET Loader"
+        "title": "模型加载 UNET Loader"
       }
     },
     "2": {
@@ -22,7 +22,7 @@
         "shift": 3
       },
       "_meta": {
-        "title": "����ģʽ AuraFlow Sampling"
+        "title": "模型采样 AuraFlow Shift"
       }
     },
     "3": {
@@ -33,7 +33,7 @@
         "device": "default"
       },
       "_meta": {
-        "title": "�ı����������� CLIP Loader"
+        "title": "文本编码器加载 CLIP Loader"
       }
     },
     "4": {
@@ -46,7 +46,7 @@
         "text": ""
       },
       "_meta": {
-        "title": "��ʾ�ʱ��� CLIP Text Encode"
+        "title": "正向提示词编码 CLIP Text Encode"
       }
     },
     "5": {
@@ -59,24 +59,18 @@
         "text": ""
       },
       "_meta": {
-        "title": "��ʾ�ʱ��� CLIP Text Encode"
+        "title": "负向提示词编码 CLIP Text Encode"
       }
     },
     "6": {
       "class_type": "EmptyLatentImage",
       "inputs": {
-        "width": [
-          "11",
-          0
-        ],
-        "height": [
-          "11",
-          1
-        ],
+        "width": 896,
+        "height": 1152,
         "batch_size": 1
       },
       "_meta": {
-        "title": "��Ǳ�ռ� Empty Latent"
+        "title": "空潜空间 Empty Latent"
       }
     },
     "7": {
@@ -106,7 +100,7 @@
         "denoise": 1
       },
       "_meta": {
-        "title": "������ KSampler"
+        "title": "采样器 KSampler"
       }
     },
     "8": {
@@ -115,7 +109,7 @@
         "vae_name": "qwen_image_vae.safetensors"
       },
       "_meta": {
-        "title": "VAE���� VAE Loader"
+        "title": "VAE加载 VAE Loader"
       }
     },
     "9": {
@@ -131,7 +125,7 @@
         ]
       },
       "_meta": {
-        "title": "VAE���� VAE Decode"
+        "title": "VAE解码 VAE Decode"
       }
     },
     "10": {
@@ -141,21 +135,10 @@
           "9",
           0
         ],
-        "filename_prefix": "anima_baseV10"
+        "filename_prefix": "animayume_v10_optimized"
       },
       "_meta": {
-        "title": "����ͼƬ Save Image"
-      }
-    },
-    "11": {
-      "class_type": "ResolutionSelector",
-      "inputs": {
-        "aspect_ratio": "1:1 (Square)",
-        "megapixels": 1,
-        "multiple": 8
-      },
-      "_meta": {
-        "title": "�ֱ���ѡ�� Resolution Selector"
+        "title": "保存图片 Save Image"
       }
     },
     "901": {

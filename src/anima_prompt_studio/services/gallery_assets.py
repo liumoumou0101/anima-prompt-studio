@@ -7,6 +7,7 @@ from pathlib import Path
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 TRASH_DIR_NAME = ".trash"
+META_DIR_NAME = ".anima_meta"
 
 
 def is_in_gallery_trash(path: Path, output_root: Path) -> bool:
@@ -16,15 +17,22 @@ def is_in_gallery_trash(path: Path, output_root: Path) -> bool:
         return False
 
 
+def is_in_gallery_meta(path: Path, output_root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to((output_root / META_DIR_NAME).resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def resolve_gallery_image(relative_path: str, output_root: Path) -> Path | None:
-    """Resolve a relative gallery path without allowing traversal or trash access."""
+    """Resolve a relative gallery path without allowing traversal, trash, or metadata access."""
     root = output_root.expanduser().resolve()
     candidate = (root / relative_path).resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
         return None
-    if is_in_gallery_trash(candidate, root):
+    if is_in_gallery_trash(candidate, root) or is_in_gallery_meta(candidate, root):
         return None
     if candidate.suffix.casefold() not in IMAGE_SUFFIXES or not candidate.is_file():
         return None
@@ -65,6 +73,9 @@ def move_images_to_trash(
             relative = resolved.relative_to(root)
             if relative.parts and relative.parts[0] == TRASH_DIR_NAME:
                 failed.append((source, "图片已经在回收站中"))
+                continue
+            if relative.parts and relative.parts[0] == META_DIR_NAME:
+                failed.append((source, "元数据目录文件不支持移入回收站"))
                 continue
             if resolved.suffix.casefold() not in IMAGE_SUFFIXES or not resolved.is_file():
                 failed.append((source, "文件不存在或不是受支持的图片"))
@@ -180,6 +191,8 @@ def delete_gallery_images_permanently(
             resolved.relative_to(root)
             if resolved.is_relative_to(trash_root):
                 raise ValueError("回收站图片必须通过回收站永久删除")
+            if is_in_gallery_meta(resolved, root):
+                raise ValueError("元数据目录文件不支持删除")
             key = str(resolved).casefold()
             if key in seen:
                 continue

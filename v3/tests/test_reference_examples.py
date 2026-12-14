@@ -50,17 +50,17 @@ def test_library_start_creates_new_workspace_and_leaves_existing_untouched(conve
 
 @pytest.mark.parametrize("mode", ["requirements", "prompt"])
 @pytest.mark.parametrize("model,sampling,size", [
-    ("anima_base_v1", (35, 4.5, "er_sde", "normal"), (896, 1152)),
-    ("anima_aesthetic_v1", (35, 4.5, "euler", "normal"), (896, 1152)),
-    ("anima_aesthetic_v1_0", (35, 4.5, "euler", "normal"), (896, 1152)),
-    ("anima_aesthetic_v1_1", (35, 4.5, "euler", "normal"), (896, 1152)),
+    ("anima_base_v1", (30, 4.0, "er_sde", "simple"), (896, 1152)),
+    ("anima_aesthetic_v1", (30, 4.0, "er_sde", "simple"), (896, 1152)),
+    ("anima_aesthetic_v1_0", (30, 4.0, "er_sde", "simple"), (896, 1152)),
+    ("anima_aesthetic_v1_1", (30, 4.0, "er_sde", "simple"), (896, 1152)),
     ("anima_turbo_v1", (10, 1.0, "er_sde", "simple"), (896, 1152)),
     ("anima_turbo_v1_1", (10, 1.0, "er_sde", "simple"), (896, 1152)),
     ("anima_2_9b_preview_v1", (30, 4.0, "euler", "sgm_uniform"), (896, 1152)),
     ("animayume_v1_0_final", (30, 5.5, "euler_ancestral", "normal"), (896, 1152)),
     ("animayume_v1_5_base", (30, 5.5, "euler_ancestral", "normal"), (896, 1152)),
     ("miaomiao_harem_anima_v1_6", (30, 4.5, "euler", "normal"), (896, 1152)),
-    ("wai_anima_v1_0", (25, 4.5, "euler_ancestral", "normal"), (896, 1152)),
+    ("wai_anima_v1_0", (28, 4.0, "er_sde", "simple"), (896, 1152)),
     ("moss_image_sft_int8", (25, 2.5, "er_sde", "simple"), (1024, 1024)),
 ])
 def test_reference_fresh_workspace_uses_selected_model_defaults(conversation_client, mode, model, sampling, size):

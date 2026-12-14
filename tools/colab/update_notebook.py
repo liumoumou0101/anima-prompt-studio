@@ -90,6 +90,28 @@ def prepare_workflow_template(workflows):
 '''
     source = source[:start] + '    prepare_workflow_template(workflows)\n' + source[end:]
     source = replace_once(source, '\ndef prepare_environment():', '\n' + helper + template + '\ndef prepare_environment():')
+    # Align Colab suggested_defaults with built-in V3 workflow defaults.
+    tree = ast.parse(source)
+    node = next(n for n in tree.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == 'MODEL_REGISTRY' for t in n.targets))
+    registry = json.loads(ast.literal_eval(node.value.args[0]))
+    aligned_defaults = {
+        'moss_image_sft_int8': {'steps': 30, 'cfg': 3.0, 'sampler': 'euler', 'scheduler': 'sgm_uniform'},
+        'anima_turbo_v1_1': {'steps': 10, 'cfg': 1.0, 'sampler': 'euler', 'scheduler': 'simple'},
+        'anima_aesthetic_v1_1': {'steps': 30, 'cfg': 4.0, 'sampler': 'er_sde', 'scheduler': 'simple'},
+        'anima_base_v1': {'steps': 30, 'cfg': 4.0, 'sampler': 'er_sde', 'scheduler': 'simple'},
+        'wai_anima_v1_0': {'steps': 28, 'cfg': 4.0, 'sampler': 'er_sde', 'scheduler': 'simple'},
+        'animayume_v1_5_base': {'steps': 30, 'cfg': 5.5, 'sampler': 'euler_ancestral', 'scheduler': 'normal'},
+        'miaomiao_harem_anima_v1_6': {'steps': 30, 'cfg': 4.5, 'sampler': 'euler', 'scheduler': 'normal'},
+    }
+    for model in registry.get('models', []):
+        if model.get('id') in aligned_defaults:
+            model['suggested_defaults'] = aligned_defaults[model['id']]
+    lines = source.splitlines(keepends=True)
+    lines[node.lineno - 1:node.end_lineno] = [
+        'MODEL_REGISTRY = json.loads(' + repr(json.dumps(registry, ensure_ascii=False, indent=2)) + ')\n'
+    ]
+    source = ''.join(lines)
     return source
 
 

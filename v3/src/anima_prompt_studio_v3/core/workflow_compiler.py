@@ -123,7 +123,13 @@ class V3WorkflowCompiler:
         }
         values = dict(common_values)
         for field_name in ("text_encoder", "text_encoder_type", "vae", "model_shift"):
-            if field_name in workflow_profile.runtime_assets:
+            binding = workflow_profile.bindings.get(field_name)
+            if binding is None or field_name not in workflow_profile.runtime_assets:
+                continue
+            current_value = workflow.get(binding.node_id, {}).get("inputs", {}).get(binding.input_name)
+            # Treat api_workflow (inspected and validated) as the source of truth;
+            # only fall back to runtime_assets when the node input is blank.
+            if current_value in (None, ""):
                 values[field_name] = workflow_profile.runtime_assets[field_name]
         # Explicit job parameters always win, including historical recipe names.
         values.update({

@@ -250,3 +250,17 @@ it("switches images and batches with ArrowLeft and ArrowRight while ignoring edi
   fireEvent.keyDown(window, {key: "ArrowLeft"});
   expect(await screen.findByAltText("当前图片：第 1 张")).toHaveAttribute("src", "/images/run-second/1.png");
 });
+
+it("merges pinned baseline comparison and parameter diff table inside WorkbenchImageResults", async () => {
+  const onReuseSettings = vi.fn();
+  render(<WorkbenchImageResults record={record} local={localFromRecord(record)} runs={[second, first]} run={second} onSelectRun={() => {}} onRestoreRun={() => {}} onReuseSettings={onReuseSettings} />);
+  expect(await screen.findByAltText("当前图片：第 1 张")).toHaveAttribute("src", "/images/run-second/1.png");
+  fireEvent.click(screen.getByRole("button", {name: "对比图片"}));
+  expect(await screen.findByAltText("对比图片：第 1 张")).toHaveAttribute("src", "/images/run-first/1.png");
+  fireEvent.click(screen.getByRole("button", {name: "固定基准"}));
+  expect(screen.getByRole("button", {name: "取消固定"})).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(screen.getByRole("button", {name: "参数差异"}));
+  expect(screen.getByRole("table", {name: "生成参数对比"})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", {name: "沿用基准图片的记录参数"}));
+  expect(onReuseSettings).toHaveBeenCalledWith(first, undefined);
+});

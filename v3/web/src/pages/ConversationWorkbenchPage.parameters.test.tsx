@@ -254,18 +254,13 @@ it("submits a retained historical snapshot even when only its flat workflow cach
     creationConfiguration:{workflow:{id:"aesthetic",revision:"historical-v1"}},source:{workflow_snapshot_run_id:"historical-run"}});
 });
 
-it("uses only confirmed parameter edits with the historical workflow",async()=>{
+it("applies parameter edits immediately with the historical workflow",async()=>{
   frozenWorkspace();
   workspace.draft.generation_settings!.workflow_profile_id="obsolete-cache";
   await mount();
   fireEvent.change(screen.getByLabelText("Steps"),{target:{value:"23"}});
-  expect(draft().settings.steps).toBe(22);
+  expect(draft().settings.steps).toBe(23);
   fireEvent.click(screen.getByRole("button",{name:"结果"}));
-  expect(screen.getByRole("button",{name:"生成图片"})).toBeDisabled();
-  fireEvent.click(screen.getByRole("button",{name:"确认生成参数"}));
-  expect(screen.getAllByRole("region",{name:"生成参数"}).find(region=>region.classList.contains("conversation-studio__settings"))).toHaveFocus();
-  expect(screen.getByLabelText("Steps")).toHaveValue("23");
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   expect(screen.getByRole("button",{name:"生成图片"})).toBeEnabled();
   expect(draft().workflowSnapshotRunId).toBe("historical-run");
   expect(draft().settings).toMatchObject({workflow_profile_id:"aesthetic",steps:23,
@@ -290,7 +285,6 @@ it("submits a manually entered random seed and blocks incomplete seed edits in A
   fireEvent.change(seed,{target:{value:"-1"}});
   fireEvent.blur(seed);
   expect(seed).toHaveValue("-1");
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   expect(draft().settings.creation_configuration).toMatchObject({seedMode:"random",parameterOverrides:{seed:"-1"}});
   expect(screen.getByRole("button",{name:"生成图片"})).toBeEnabled();
   fireEvent.click(screen.getByRole("button",{name:"生成图片"}));
@@ -345,7 +339,6 @@ it("creates a new draft with its initial model's recipe before the POST",async()
 it("rebases the workflow recipe while retaining explicitly edited fields",async()=>{
   await mount();
   fireEvent.change(screen.getByLabelText("CFG"),{target:{value:"7"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   fireEvent.change(screen.getByLabelText("创作工作流"),{target:{value:"alternate"}});
   expect(screen.getByLabelText("Steps")).toHaveValue("26");
   expect(screen.getByLabelText("CFG")).toHaveValue("7");
@@ -379,7 +372,6 @@ it("remembers each model's selected workflow, manual settings and LoRAs through 
   };
   change("创作工作流","alternate");
   for(const [label,value] of Object.entries(aFields))change(label,value);
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   change("模型",tModel);
   check(tDefaults);
   expect(screen.getByLabelText("种子模式")).toHaveValue("random");
@@ -387,7 +379,6 @@ it("remembers each model's selected workflow, manual settings and LoRAs through 
   sharedInputs();
   change("创作工作流",alternateTurbo.workflow_profile_id);
   for(const [label,value] of Object.entries(tFields))change(label,value);
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   change("模型",aModel);
   check(aFields);
   expect(screen.getByLabelText("创作工作流")).toHaveValue("alternate");
@@ -456,7 +447,6 @@ it("creates an unbound baseline before the catalog arrives and adopts the later 
   fireEvent.click(screen.getByRole("button",{name:"生成参数"}));
   await waitFor(()=>expect(screen.getByLabelText("Steps")).toHaveValue("10"));
   fireEvent.change(screen.getByLabelText("CFG"),{target:{value:"2"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   expect(draft().settings.creation_configuration?.parameterOverrides).toEqual({cfg:2});
 });
 
@@ -491,7 +481,6 @@ it("keeps sampling values and provenance when only the execution environment cha
   catalog.push({...aesthetic,remote_profile_id:"another-cloud",remote_display_name:"另一环境"});
   await mount();
   fireEvent.change(screen.getByLabelText("Steps"),{target:{value:"22"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   const before=structuredClone(draft().settings.creation_configuration);
   fireEvent.change(screen.getByRole("combobox",{name:"执行环境"}),{target:{value:"another-cloud"}});
   expect(draft().settings.creation_configuration).toEqual(before);
@@ -502,7 +491,6 @@ it("keeps sampling values and provenance when only the execution environment cha
 it("updates the current workflow revision without replacing the saved baseline or edits and submits a matching schema",async()=>{
   const view=await mount();
   fireEvent.change(screen.getByLabelText("CFG"),{target:{value:"7"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   const before=structuredClone(draft().settings.creation_configuration);
   catalog=[{...aesthetic,template_revision:"aesthetic-v2",parameter_schema:{...aesthetic.parameter_schema!,templateRevision:"aesthetic-v2"},generation_recipes:[{...aesthetic.generation_recipes![0],parameters:{steps:18,cfg:2,sampler:"euler",scheduler:"normal"}}]},turbo,alternate];
   view.rerender(<MemoryRouter><ConversationWorkbenchPage remoteEnabled={false}/></MemoryRouter>);

@@ -1159,7 +1159,10 @@
 .image-preview-caption { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: 90%; padding: 6px 12px; color: var(--text); background: var(--panel); border-radius: 6px; pointer-events: none; overflow-wrap: anywhere; }
 .image-preview-info { position: absolute; z-index: 2; top: 65px; right: 12px; width: min(380px, calc(100vw - 24px)); max-height: calc(100vh - 125px); overflow: auto; padding: 18px; background: var(--panel); border: 1px solid var(--line-bright); color: var(--text); border-radius: 8px; }
 .image-preview-info h2 { font-size: 16px; overflow-wrap: anywhere; }
-.image-preview-info h3 { font-size: 13px; }
+.image-preview-info h3 { font-size: 13px; margin: 12px 0 4px; }
+.image-preview-info__heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.image-preview-info__heading h3 { margin: 0; }
+.image-preview-info__heading button { padding: 3px 9px; font-size: 11px; min-height: 24px; }
 .image-preview-info p, .image-preview-info dd { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .image-preview-info dl > div { display: flex; gap: 10px; margin: 6px 0; }
 .image-preview-info dd { margin: 0; }

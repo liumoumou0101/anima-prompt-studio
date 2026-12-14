@@ -20,6 +20,7 @@ class ComfyAPIError(RuntimeError):
 class ComfyUIClient:
     MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
     MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+    IDENTITY_READ_CACHE_SECONDS = 60.0
 
     def __init__(
         self,
@@ -29,6 +30,7 @@ class ComfyUIClient:
         api_key: str = "",
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self._owns_session = session is None
         if session is None:
             try:
                 import requests
@@ -43,6 +45,8 @@ class ComfyUIClient:
         self._uploaded_images: set[str] = set()
         self._runtime_profile = None
         self._observed_runtime_id = None
+        self._identity_verified_at: float = 0.0
+        self._preflight_cached: bool = False
 
     def validate_environment(self) -> EnvironmentReport:
         stats = self._get_json("/system_stats")
@@ -83,7 +87,11 @@ class ComfyUIClient:
         errors: list[str] = []
         # Gateway aggregate readiness catches size/regular-file failures which
         # a ComfyUI filename enumeration alone cannot establish.
-        if self._runtime_profile is not None and self._runtime_profile.http_gateway:
+        if (
+            self._runtime_profile is not None
+            and self._runtime_profile.http_gateway
+            and not self._preflight_cached
+        ):
             from .cloud_model_catalog import parse_catalog, asset_path
             try:
                 models = self._clean(parse_catalog(self.read_bounded('/_moss/models')))['models']
@@ -224,6 +232,7 @@ class ComfyUIClient:
         deadline = clock() + timeout_seconds
         last_state = ""
         consecutive_missing = 0
+        consecutive_poll_errors = 0
         while clock() < deadline:
             if is_cancelled and is_cancelled():
                 queue_state = self._prompt_queue_state(self.get_queue(), prompt_id)
@@ -234,8 +243,16 @@ class ComfyUIClient:
                     )
                 self.cancel_pending(prompt_id)
                 raise ComfyAPIError("排队任务已取消。", code="canceled")
-            entry = self.get_history_entry(prompt_id)
+            try:
+                entry = self.get_history_entry(prompt_id)
+            except ComfyAPIError as exc:
+                if exc.code in {"connection_error", "timeout"} and consecutive_poll_errors < 3:
+                    consecutive_poll_errors += 1
+                    sleep(poll_interval)
+                    continue
+                raise
             if entry:
+                consecutive_poll_errors = 0
                 error_message = self._history_error(entry)
                 if error_message:
                     raise ComfyAPIError(error_message, code="execution_failed", details=entry)
@@ -244,7 +261,15 @@ class ComfyUIClient:
                     if on_state:
                         on_state("completed", "云端生图完成")
                     return entry
-            queue_state = self._prompt_queue_state(self.get_queue(), prompt_id)
+            try:
+                queue_state = self._prompt_queue_state(self.get_queue(), prompt_id)
+            except ComfyAPIError as exc:
+                if exc.code in {"connection_error", "timeout"} and consecutive_poll_errors < 3:
+                    consecutive_poll_errors += 1
+                    sleep(poll_interval)
+                    continue
+                raise
+            consecutive_poll_errors = 0
             if queue_state == "missing":
                 consecutive_missing += 1
                 if consecutive_missing >= 20:
@@ -286,27 +311,142 @@ class ComfyUIClient:
                 )
         return artifacts
 
-    def download_artifact(self, artifact: RemoteArtifact) -> tuple[bytes, str]:
+    @staticmethod
+    def _is_transient_transport_error(exc: Exception) -> bool:
+        if isinstance(exc, ComfyAPIError):
+            return exc.code in {"connection_error", "timeout"}
+        if isinstance(exc, (OSError, TimeoutError)):
+            return True
+        try:
+            from requests.exceptions import ChunkedEncodingError, ConnectionError as RequestsConnectionError, SSLError, Timeout
+            return isinstance(exc, (SSLError, RequestsConnectionError, Timeout, ChunkedEncodingError))
+        except ImportError:
+            return False
+
+    def download_artifact(
+        self,
+        artifact: RemoteArtifact,
+        *,
+        session=None,
+        max_attempts: int = 4,
+        retry_sleep: Callable[[float], None] = time.sleep,
+    ) -> tuple[bytes, str]:
         params = {
             "filename": artifact.filename,
             "subfolder": artifact.subfolder,
             "type": artifact.folder_type,
         }
-        response = self._request("get",
-            f"{self.base_url}/view?{urlencode(params)}",
-            timeout=self.timeout,
-        )
-        self._raise_for_status(response, "/view")
-        content = bytes(response.content)
-        if not content:
-            raise ComfyAPIError(f"下载到空文件：{artifact.filename}", code="empty_download")
-        if len(content) > self.MAX_ARTIFACT_BYTES:
-            raise ComfyAPIError(
-                f"输出文件超过 512 MB 安全限制：{artifact.filename}",
-                code="download_too_large",
-            )
-        content_type = str(response.headers.get("Content-Type", "application/octet-stream"))
-        return content, content_type
+        url = f"{self.base_url}/view?{urlencode(params)}"
+        attempts = max(1, int(max_attempts))
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                if session is not None:
+                    # Used by bounded parallel downloads after identity has been verified.
+                    opts: dict[str, Any] = {"timeout": preparation_request_timeout(self.timeout)}
+                    headers: dict[str, str] = {}
+                    if self._secure_http:
+                        opts.update(allow_redirects=False, verify=True)
+                        if self._api_key:
+                            headers["Authorization"] = "Bearer " + self._api_key
+                    if attempt > 0:
+                        headers["Connection"] = "close"
+                    if headers:
+                        opts["headers"] = headers
+                    response = session.get(url, **opts)
+                else:
+                    extra_headers = {"Connection": "close"} if attempt > 0 else None
+                    response = self._request(
+                        "get",
+                        url,
+                        timeout=self.timeout,
+                        **({"headers": extra_headers} if extra_headers else {}),
+                    )
+                if getattr(response, "status_code", 200) in {429, 502, 503, 504} and attempt + 1 < attempts:
+                    retry_sleep(min(3.0, 0.6 * (2 ** attempt)))
+                    continue
+                self._raise_for_status(response, "/view")
+                content = bytes(response.content)
+                if not content:
+                    raise ComfyAPIError(f"下载到空文件：{artifact.filename}", code="empty_download")
+                if len(content) > self.MAX_ARTIFACT_BYTES:
+                    raise ComfyAPIError(
+                        f"输出文件超过 512 MB 安全限制：{artifact.filename}",
+                        code="download_too_large",
+                    )
+                content_type = str(response.headers.get("Content-Type", "application/octet-stream"))
+                return content, content_type
+            except DirectPreparationTimeout:
+                raise
+            except Exception as exc:
+                last_error = exc
+                if self._is_transient_transport_error(exc) and attempt + 1 < attempts:
+                    retry_sleep(min(3.0, 0.6 * (2 ** attempt)))
+                    continue
+                if isinstance(exc, ComfyAPIError):
+                    raise
+                if self._secure_http:
+                    raise ComfyAPIError(
+                        f"下载云端图片失败（TLS/网络连接中断，已重试 {attempt + 1} 次），图片仍保留在云端，可稍后重试恢复下载。",
+                        code="connection_error",
+                    ) from None
+                raise ComfyAPIError(
+                    f"下载图片 {artifact.filename} 失败：{exc}",
+                    code="connection_error",
+                ) from None
+        raise ComfyAPIError(
+            f"下载图片 {artifact.filename} 失败。",
+            code="connection_error",
+        ) from last_error
+
+    def download_artifacts(
+        self,
+        artifacts: list[RemoteArtifact],
+        *,
+        max_workers: int = 3,
+        max_attempts: int = 4,
+        retry_sleep: Callable[[float], None] = time.sleep,
+    ) -> list[tuple[bytes, str]]:
+        """Download batch artifacts with bounded concurrency and per-file TLS/network retry."""
+        if len(artifacts) <= 1 or not self._owns_session:
+            return [self.download_artifact(artifact, max_attempts=max_attempts, retry_sleep=retry_sleep) for artifact in artifacts]
+        # Verify identity once up front if needed before fanning out read downloads.
+        if self._runtime_profile is not None and (
+            self._identity_verified_at <= 0.0
+            or (time.monotonic() - self._identity_verified_at) > self.IDENTITY_READ_CACHE_SECONDS
+        ):
+            from .connections import read_runtime_identity
+            read_runtime_identity(self, self._runtime_profile)
+            self._identity_verified_at = time.monotonic()
+        import requests
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Cloudflare Quick Tunnels frequently drop TLS streams when 3+ large PNGs
+        # download in parallel; cap concurrency to 2 on trycloudflare.com.
+        effective_workers = min(max_workers, 2) if "trycloudflare.com" in self.base_url.lower() else max_workers
+        attempts = max(1, int(max_attempts))
+
+        def fetch(artifact: RemoteArtifact) -> tuple[bytes, str]:
+            for attempt in range(attempts):
+                try:
+                    # Open a fresh Session/TLS socket per attempt so a broken keep-alive
+                    # connection is never reused after an SSLEOFError.
+                    with requests.Session() as worker_session:
+                        return self.download_artifact(
+                            artifact,
+                            session=worker_session,
+                            max_attempts=1,
+                            retry_sleep=retry_sleep,
+                        )
+                except Exception as exc:
+                    if self._is_transient_transport_error(exc) and attempt + 1 < attempts:
+                        retry_sleep(min(3.0, 0.6 * (2 ** attempt)))
+                        continue
+                    raise
+            raise ComfyAPIError(f"下载图片 {artifact.filename} 失败。", code="connection_error")
+
+        with ThreadPoolExecutor(max_workers=min(effective_workers, len(artifacts)), thread_name_prefix="anima-download") as pool:
+            return list(pool.map(fetch, artifacts))
 
     def cancel_pending(self, prompt_id: str) -> None:
         self._post_json("/queue", {"delete": [prompt_id]})
@@ -368,8 +508,17 @@ class ComfyUIClient:
 
     def _request(self, method, url, **options):
         if self._runtime_profile is not None and not url.endswith('/_moss/info'):
-            from .connections import read_runtime_identity
-            read_runtime_identity(self, self._runtime_profile)
+            # Mutating submissions (POST /prompt, /upload/image) always verify live
+            # identity; read-only polling and downloads reuse a recent verification.
+            must_verify = (
+                method.lower() != 'get'
+                or self._identity_verified_at <= 0.0
+                or (time.monotonic() - self._identity_verified_at) > self.IDENTITY_READ_CACHE_SECONDS
+            )
+            if must_verify:
+                from .connections import read_runtime_identity
+                read_runtime_identity(self, self._runtime_profile)
+                self._identity_verified_at = time.monotonic()
         options["timeout"] = preparation_request_timeout(options.get("timeout", self.timeout))
         if self._secure_http:
             options.update(allow_redirects=False, verify=True)

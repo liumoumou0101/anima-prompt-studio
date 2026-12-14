@@ -31,12 +31,18 @@ export function configurationFromSettings(
   const saved = settings.model_configurations?.[modelProfile];
   const current = active?.modelProfile === modelProfile ? active : saved;
   if (current?.modelProfile === modelProfile) {
-    if (options.preserveSnapshot || !target) return current;
-    if (current.workflow.id !== target.workflow_profile_id) return rebaseConfiguration(current,target);
-    if (current.workflow.revision !== (target.template_revision || "")) {
-      return {...current,workflow:{...current.workflow,revision:target.template_revision || ""}};
+    // Auto-heal old drafts that inherited ComfyUI's placeholder seed "0" as a fixed default without an explicit override.
+    const healed = current.seedMode === "fixed"
+      && !Object.hasOwn(current.parameterOverrides, "seed")
+      && String(current.recipeValues.seed) === "0"
+      ? {...current, seedMode: "random" as const, recipeValues: {...current.recipeValues, seed: "-1"}}
+      : current;
+    if (options.preserveSnapshot || !target) return healed;
+    if (healed.workflow.id !== target.workflow_profile_id) return rebaseConfiguration(healed,target);
+    if (healed.workflow.revision !== (target.template_revision || "")) {
+      return {...healed,workflow:{...healed.workflow,revision:target.template_revision || ""}};
     }
-    return current;
+    return healed;
   }
   if (active) return newModelConfiguration(modelProfile,target);
   if (!options.preserveSnapshot && (options.initialize || isDefaultGenerationSettings(settings))) {
@@ -81,6 +87,24 @@ export function setParameter(configuration: CreationConfiguration, key:string, v
 export function resetParameter(configuration: CreationConfiguration, key:string): CreationConfiguration {
   const parameterOverrides = {...configuration.parameterOverrides}; delete parameterOverrides[key];
   return {...configuration,parameterOverrides,...(key==="seed"?{seedMode:String(configuration.recipeValues.seed??"-1")==="-1"?"random" as const:"fixed" as const}:{})};
+}
+export function resetAllParameters(
+  configuration: CreationConfiguration,
+  schema: WorkflowParameterSchema,
+  defaultRecipe?: {id:string;parameters:object},
+): CreationConfiguration {
+  const recipeValues = Object.fromEntries(schema.fields.map(field=>[field.key, field.type === "seed" ? String(field.default) : field.default]));
+  for (const [key,value] of Object.entries(defaultRecipe?.parameters || {})) {
+    if (schema.fields.some(field=>field.key===key) && (typeof value === "number" || typeof value === "string")) recipeValues[key]=value;
+  }
+  const seedMode = String(recipeValues.seed ?? "-1") === "-1" ? "random" as const : "fixed" as const;
+  return {
+    ...configuration,
+    baseRecipeId: defaultRecipe?.id || configuration.baseRecipeId,
+    recipeValues,
+    parameterOverrides: {},
+    seedMode,
+  };
 }
 export function recipeDifferences(configuration:CreationConfiguration, recipe:{parameters:Record<string,number|string>}, schema:WorkflowParameterSchema) {
   const current = resolveConfiguration(configuration,schema).values;

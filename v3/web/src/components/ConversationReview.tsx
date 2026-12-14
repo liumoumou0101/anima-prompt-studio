@@ -9,7 +9,7 @@ export interface ConversationProposal {
   task?: "rewrite" | "sync_requirements" | "bold_rewrite"; review_status?: "needs_review"; unchanged?: boolean; message?: string;
 }
 export function isPromptPreview(proposal: ConversationProposal | null): boolean {
-  return proposal?.task==="bold_rewrite" || proposal?.review_status==="needs_review";
+  return proposal?.task === "bold_rewrite" || proposal?.review_status === "needs_review";
 }
 export function PromptChanges({before, after}: {before: {positive: string; negative: string}; after: {positive: string; negative: string}}) {
   return <div className="conversation-diff">{(["positive", "negative"] as const).map(key =>
@@ -38,23 +38,23 @@ export function RequirementChanges({before, after}: {before: RequirementsEdit; a
 export function ConversationReview({proposal, before, disabled, acceptBlocked = false, onAccept, onDiscard, onEdit}: {proposal: ConversationProposal; before: LocalConversation; disabled: boolean; acceptBlocked?: boolean; onAccept: () => void; onDiscard: () => void; onEdit?: () => void}) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    heading.current?.scrollIntoView?.({block: "start", behavior: "instant"});
     heading.current?.focus({preventScroll: true});
   }, [proposal.id]);
   const after = {positive: proposal.draft.compiled?.positive || "", negative: proposal.draft.compiled?.negative || ""};
   const bold = proposal.task === "bold_rewrite";
-  const needsReview = proposal.review_status==="needs_review";
-  const title = bold ? "大胆重构预览" : needsReview ? "待核对候选" : "待确认的修改";
+  const needsReview = proposal.review_status === "needs_review";
+  const title = bold ? "灵感重构预览" : needsReview ? "待核对候选" : "待确认的修改";
   const instruction = isPromptPreview(proposal) && proposal.draft.conversation_events.at(-1)?.delta;
+  const showRequirementDiff = proposal.task === "sync_requirements" || proposal.changed_layers.length > 0;
   return <section className="conversation-review" aria-label={title}>
     <header><h2 ref={heading} tabIndex={-1}>{title}</h2><span>尚未替换当前版本</span></header>
-    {instruction && <p>本次修改意见：{instruction}</p>}
-    <p>检查新增与删除内容，再决定是否采用。<span className="conversation-diff-legend"><ins>新增</ins> <del>删除</del></span></p>
-    <RequirementChanges before={before.requirements} after={proposal.draft.requirements} />
+    {instruction && <p className="conversation-review__instruction">本次方向：{instruction}</p>}
+    {proposal.warnings.length > 0 && <div className="conversation-review-notes"><strong>{needsReview ? "请核对这些地方" : "本次改写说明"}</strong><ul>{proposal.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul></div>}
+    <p className="conversation-review__legend">检查新增与删除内容，再决定是否采用。<span className="conversation-diff-legend"><ins>新增</ins> <del>删除</del></span></p>
+    {showRequirementDiff && <RequirementChanges before={before.requirements} after={proposal.draft.requirements} />}
     <PromptChanges before={before} after={after} />
-    {proposal.warnings.length > 0 && <div className="conversation-review-notes"><strong>{needsReview?"请核对这些地方":"模型说明"}</strong><ul>{proposal.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul></div>}
     {acceptBlocked && <p role="alert">当前草稿、修改意见或版本已变化。请放弃这份候选，再按最新内容重试。</p>}
-    <div className="conversation-actions"><button className="conversation-primary" disabled={disabled || acceptBlocked} onClick={onAccept}>采用修改</button>
+    <div className="conversation-actions"><button className="conversation-primary" disabled={disabled || acceptBlocked} onClick={onAccept}>采用此版本</button>
       {onEdit && <button disabled={disabled || acceptBlocked} onClick={onEdit}>带入草稿继续编辑</button>}
       <button disabled={disabled} onClick={onDiscard}>不采用</button></div>
   </section>;

@@ -13,6 +13,7 @@ import subprocess
 from anima_prompt_studio_v3.storage.runtime_repository import SQLiteRepository
 from anima_prompt_studio.services.gallery_assets import (
     IMAGE_SUFFIXES,
+    META_DIR_NAME,
     TRASH_DIR_NAME,
     delete_gallery_images_permanently,
     delete_images_permanently,
@@ -21,7 +22,12 @@ from anima_prompt_studio.services.gallery_assets import (
     resolve_gallery_trash_image,
     restore_images_from_trash,
 )
-from anima_prompt_studio.services.gallery_index import GalleryBatch, _batch_from_manifest, load_gallery_batches
+from anima_prompt_studio.services.gallery_index import (
+    GalleryBatch,
+    _batch_from_manifest,
+    gallery_batch_from_run,
+    load_gallery_batches,
+)
 from anima_prompt_studio.services.gallery_thumbnail import GalleryThumbnailCache
 from anima_prompt_studio.services.gallery_thumbnail import gallery_image_dimensions
 from anima_prompt_studio.services.gallery_upscale import (
@@ -33,6 +39,8 @@ from anima_prompt_studio.services.gallery_upscale import (
 from anima_prompt_studio.domain.execution_models import RemoteAuthType, RemoteCredentials, WorkflowProfile
 from anima_prompt_studio_v3.remote.credential_store import CredentialStore, CredentialStoreError
 from anima_prompt_studio_v3.remote.connections import http_connection_snapshot
+from anima_prompt_studio_v3.remote.result_organizer import ResultOrganizer as V3ResultOrganizer
+from anima_prompt_studio_v3.runtime.gallery_refine import DEFAULT_REFINE_DENOISE, GalleryRefineManager
 
 
 def _gallery_upscale_workflow(repository: SQLiteRepository) -> WorkflowProfile:
@@ -102,11 +110,13 @@ class V2GalleryReadService:
         output_root: Path,
         *,
         process_manager: GalleryUpscaleManager | None = None,
+        refine_manager: GalleryRefineManager | None = None,
     ) -> None:
         self.database = Path(v2_database).expanduser().resolve()
         self.output_root = Path(output_root).expanduser().resolve()
         self.thumbnail_cache = GalleryThumbnailCache(self.database.parent / "v3_gallery_thumbnails")
         self.process_manager = process_manager
+        self.refine_manager = refine_manager
         self.regeneration_service = None
         self._index_path = self.database.with_name(f"{self.database.stem}.gallery-index-v1.json")
         self._index_lock = RLock()
@@ -267,13 +277,88 @@ class V2GalleryReadService:
         ]
         indexed: list[dict[str, Any]] = []
         tracked: set[str] = set()
+        folder_keys: dict[str, Path] = {}
+        for path in image_paths:
+            try:
+                folder_keys[str(path.resolve()).casefold()] = path
+            except OSError:
+                continue
+
+        # 1. Tracked SQLite generation runs (supports multiple batches sharing a daily folder).
+        if self.database.is_file() and folder_keys:
+            try:
+                folder_resolved = folder.resolve()
+            except OSError:
+                folder_resolved = folder
+            repository = SQLiteRepository(self.database)
+            try:
+                for run in repository.list_generation_runs(limit=1000):
+                    if run.output_dir:
+                        try:
+                            if Path(run.output_dir).resolve() != folder_resolved:
+                                continue
+                        except OSError:
+                            continue
+                    artifacts = repository.list_generation_artifacts(run.id)
+                    matching_paths: list[Path] = []
+                    for artifact in artifacts:
+                        try:
+                            key = str(Path(artifact.local_path).resolve()).casefold()
+                        except OSError:
+                            continue
+                        if key in folder_keys:
+                            matching_paths.append(folder_keys[key])
+                    if not matching_paths:
+                        continue
+                    batch = gallery_batch_from_run(run, matching_paths)
+                    if batch is None:
+                        continue
+                    for path in batch.image_paths:
+                        asset = self._asset_from_batch(batch, path, states)
+                        if asset is not None and str(asset["path"]) not in tracked:
+                            indexed.append(asset)
+                            tracked.add(str(asset["path"]))
+            finally:
+                repository.close()
+
+        # 2. Independent sidecar manifests under .anima_meta/ (when DB has no row or was reset).
+        if any(self._relative(path) not in tracked for path in image_paths):
+            meta_dir = self.output_root / META_DIR_NAME
+            if meta_dir.is_dir():
+                try:
+                    meta_manifests = sorted(
+                        (path for path in meta_dir.glob("*.manifest.json") if path.is_file()),
+                        key=lambda path: path.stat().st_mtime,
+                        reverse=True,
+                    )
+                except OSError:
+                    meta_manifests = []
+                for manifest_path in meta_manifests:
+                    if all(self._relative(path) in tracked for path in image_paths):
+                        break
+                    batch = _batch_from_manifest(manifest_path, self.output_root)
+                    if batch is None:
+                        continue
+                    for path in batch.image_paths:
+                        try:
+                            key = str(path.resolve()).casefold()
+                        except OSError:
+                            continue
+                        if key not in folder_keys:
+                            continue
+                        asset = self._asset_from_batch(batch, path, states)
+                        if asset is not None and str(asset["path"]) not in tracked:
+                            indexed.append(asset)
+                            tracked.add(str(asset["path"]))
+
+        # 3. Legacy per-folder manifest.json (historical 5-level folders).
         manifest = folder / "manifest.json"
-        if manifest.is_file():
+        if manifest.is_file() and any(self._relative(path) not in tracked for path in image_paths):
             batch = _batch_from_manifest(manifest, self.output_root)
             if batch is not None:
                 for path in batch.image_paths:
                     asset = self._asset_from_batch(batch, path, states)
-                    if asset is not None:
+                    if asset is not None and str(asset["path"]) not in tracked:
                         indexed.append(asset)
                         tracked.add(str(asset["path"]))
 
@@ -305,7 +390,9 @@ class V2GalleryReadService:
         if not self.output_root.is_dir():
             return signatures
         for folder_name, directory_names, file_names in os.walk(self.output_root):
-            directory_names[:] = [name for name in directory_names if name != TRASH_DIR_NAME]
+            directory_names[:] = [
+                name for name in directory_names if name not in {TRASH_DIR_NAME, META_DIR_NAME}
+            ]
             folder = Path(folder_name)
             manifest_mtime = 0
             manifest_size = 0
@@ -648,25 +735,41 @@ class V2GalleryReadService:
                 "available": False,
                 "reason": "画廊处理队列尚未配置。",
             }
-        result.update(regenAvailable=self.regeneration_service is not None,
-                      regenReason="" if self.regeneration_service else "统一生成队列尚未配置。",
-                      regenWorkflowName="沿用原图生成条件", regenMaxCount=4)
+        result.update(
+            regenAvailable=self.regeneration_service is not None,
+            regenReason="" if self.regeneration_service else "统一生成队列尚未配置。",
+            regenWorkflowName="沿用原图生成条件",
+            regenMaxCount=4,
+            refineAvailable=self.refine_manager is not None and bool(result.get("available")),
+            refineDefaultDenoise=DEFAULT_REFINE_DENOISE,
+        )
         return result
 
     def list_process_jobs(self) -> dict[str, object]:
         return {
             "jobs": (self.regeneration_service.list_jobs() if self.regeneration_service else [])
+                    + (self.refine_manager.list_jobs() if self.refine_manager else [])
                     + (self.process_manager.list_jobs() if self.process_manager else []),
             "processing": self.process_configuration(),
         }
 
-    def submit_process(self, relative_paths: list[str], operation: str, count: int = 1, *, idempotency_key: str | None = None) -> dict[str, object]:
+    def submit_process(
+        self,
+        relative_paths: list[str],
+        operation: str,
+        count: int = 1,
+        *,
+        idempotency_key: str | None = None,
+        denoise: float = DEFAULT_REFINE_DENOISE,
+    ) -> dict[str, object]:
         from ...runtime.generation_queue import GenerationQueueError
         if operation == "regenerate" and self.regeneration_service is None:
             raise GalleryUpscaleError("统一生成队列尚未配置，无法沿用原图生成条件。")
         if operation == "regenerate" and (not idempotency_key or not idempotency_key.strip() or len(idempotency_key) > 256):
             raise GalleryUpscaleError("再生成必须提供 1–256 个字符的 Idempotency-Key。")
-        if operation != "regenerate" and self.process_manager is None:
+        if operation == "upscale_refine" and self.refine_manager is None:
+            raise GalleryUpscaleError("原模型精修放大队列尚未配置。")
+        if operation == "upscale" and self.process_manager is None:
             raise GalleryUpscaleError("画廊处理队列尚未配置。")
         indexed = {item["path"]: item for item in self.list_assets(limit=1000)["items"]}
         jobs: list[dict[str, object]] = []
@@ -702,6 +805,8 @@ class V2GalleryReadService:
                     jobs.append(self.regeneration_service.submit(item, count, idempotency_key))
                 elif operation == "upscale":
                     jobs.append(self.process_manager.submit(source, relative, legacy_asset))
+                elif operation == "upscale_refine":
+                    jobs.append(self.refine_manager.submit(source, relative, item, denoise=denoise))
                 else:
                     raise ValueError("不支持的画廊处理操作。")
             except (GalleryUpscaleError, GenerationQueueError, ValueError, KeyError) as exc:
@@ -713,6 +818,12 @@ class V2GalleryReadService:
             if action == "cancel":
                 return {"job": self.regeneration_service.cancel(job_id)}
             raise GalleryUpscaleError("请在生成任务页查看执行状态；需要新图片时从原图重新发起再生成。")
+        if self.refine_manager and any(job["id"] == job_id for job in self.refine_manager.list_jobs()):
+            if action == "cancel":
+                return {"job": self.refine_manager.cancel(job_id)}
+            if action == "clear_completed":
+                return {"cleared": self.refine_manager.clear_completed()}
+            raise GalleryUpscaleError("原模型精修任务不支持此操作。")
         if self.process_manager is None:
             raise GalleryUpscaleError("画廊处理队列尚未配置。")
         if action == "cancel":
@@ -720,11 +831,17 @@ class V2GalleryReadService:
         if action == "retry":
             return {"job": self.process_manager.retry(job_id)}
         if action == "clear_completed":
-            return {"cleared": self.process_manager.clear_completed()}
+            cleared = self.process_manager.clear_completed()
+            if self.refine_manager is not None:
+                cleared += self.refine_manager.clear_completed()
+            return {"cleared": cleared}
         raise ValueError("不支持的任务操作。")
 
     def shutdown(self, *, timeout: float = 10.0) -> bool:
-        return self.process_manager.shutdown(timeout=timeout) if self.process_manager else True
+        ok = self.process_manager.shutdown(timeout=timeout) if self.process_manager else True
+        if self.refine_manager is not None:
+            ok = self.refine_manager.shutdown(timeout=timeout) and ok
+        return ok
 
     def _relative(self, path: Path) -> str | None:
         try:
@@ -762,6 +879,7 @@ def build_v2_gallery_service(
             connection = connection_factory(profile)
             connections[:] = [connection]
             return connection
+        options["organizer"] = V3ResultOrganizer(output_root)
         return V3GalleryUpscaleCoordinator(
             tunnel_factory=open_connection,
             client_factory=lambda _url: client_for_connection(connections[0], identity_database=database),
@@ -793,7 +911,8 @@ def build_v2_gallery_service(
     manager = GalleryUpscaleManager(database, output_root, allow_legacy_regeneration=False,
                                    coordinator_factory=coordinator_factory, connection_resolver=resolve_connection)
     manager.configure(remote_profile, upscale_workflow, credentials)
-    return V2GalleryReadService(database, output_root, process_manager=manager)
+    refine_manager = GalleryRefineManager(database, output_root, connection_resolver=resolve_connection)
+    return V2GalleryReadService(database, output_root, process_manager=manager, refine_manager=refine_manager)
 
 
 def _positive_int(value: object) -> int | None:

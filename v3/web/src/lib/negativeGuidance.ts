@@ -2,21 +2,21 @@
 // Aesthetic suggestion applies the author's no-score rule to the general list;
 // it is a starting point for comparison, not a separately validated recipe.
 export function negativeGuidance(model: string): {text: string; note: string; source?: string} {
-  const common = "worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration";
+  const common = "worst quality, low quality, blurry, jpeg artifacts, chromatic aberration";
   if (model === "anima_base_v1") return {
-    text: "worst quality, low quality, score_1, score_2, score_3, artist name, blurry, jpeg artifacts, chromatic aberration",
-    note: "Base：作者提供了负向词起点；可按画面需要删改。",
+    text: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, chromatic aberration",
+    note: "Base：精简负向起点（已移除与 @画师 冲突的 artist name）；可按画面需要删改。",
   };
   if (["anima_aesthetic_v1", "anima_aesthetic_v1_0", "anima_aesthetic_v1_1"].includes(model)) return {
     text: common,
-    note: "Aesthetic：按作者说明从通用建议中去掉 score_*，供对照试验；不是已经验收的最佳配方。",
+    note: "Aesthetic：精简负向起点（不含 score_* 与 artist name），避免过度压制画风与画师串。",
   };
   if (model.startsWith("anima_turbo_")) return {
     text: "", note: "Turbo 推荐 CFG 1；常规 CFG 1 采样不使用负向引导。已有负向文本仍保留，实验工作流须另行核验。",
   };
   if (model === "miaomiao_harem_anima_v1_6") return {
-    text: "worst quality, low quality, score_1, score_2, score_3, artist name, shiny skin",
-    note: "MiaoMiao Anima 1.6：该版本作者列出的负向建议，可按画面需要删改。",
+    text: "worst quality, low quality, score_1, score_2, score_3, shiny skin",
+    note: "MiaoMiao Anima 1.6：精简负向建议（已移除与 @画师 冲突的 artist name），可按画面需要删改。",
     source: "https://civitai.com/models/934764?modelVersionId=3248362",
   };
   if (model === "animayume_v1_0_final") return {

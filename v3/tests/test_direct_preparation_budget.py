@@ -177,8 +177,8 @@ def test_three_second_environment_response_uses_the_shared_preparation_budget(mo
     )
     with DirectPreparationBudget():
         client.validate_environment()
-    assert [path for path, _ in calls] == ['/_moss/info', '/system_stats', '/_moss/info', '/queue']
-    assert clock[0] == 3.75
+    assert [path for path, _ in calls] == ['/_moss/info', '/system_stats', '/queue']
+    assert clock[0] == 3.5
     assert all(sum(timeout) <= 8 - index * 0.25 for index, (_, timeout) in enumerate(calls[:2]))
 
 

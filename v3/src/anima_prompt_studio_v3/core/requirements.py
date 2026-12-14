@@ -14,7 +14,7 @@ from .prompt_guidance import PROMPT_GUIDANCE_VERSION
 from .prompt_language import contains_chinese
 
 
-Mode = Literal["faithful", "expand"]
+Mode = Literal["creative", "faithful", "precise_edit", "expand"]
 LayerName = Literal["subject", "style", "lighting", "composition", "exclusions"]
 PinRole = Literal["style", "lighting", "composition", "whole_scene"]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -287,6 +287,7 @@ class ConversationEvent(ContractModel):
     delta: str = Field(max_length=4000)
     changed_layers: list[LayerName] = Field(max_length=5)
     warnings: list[str] = Field(max_length=20)
+    summary: str = Field(default="", max_length=1000)
     before_revision: int = Field(ge=1)
     after_revision: int = Field(ge=2)
     created_at: str = Field(max_length=50)
@@ -318,7 +319,7 @@ class GallerySource(ContractModel):
 
 
 class ConversationFields(ContractModel):
-    mode: Mode = "faithful"
+    mode: Mode = "creative"
     requirements: Requirements | None = None
     compiled: CompiledPrompt | None = None
     reference_pin: ReferencePin | None = None
@@ -382,7 +383,7 @@ def _inputs_fingerprint(draft: dict[str, Any], *, include_edit_controls: bool) -
             composition["design"] = design
         else:
             composition.pop("design", None)
-    return digest({"requirements": requirements, "mode": draft.get("mode", "faithful"),
+    return digest({"requirements": requirements, "mode": draft.get("mode", "creative"),
                    "model_profile": draft.get("model_profile", "anima_aesthetic_v1"),
                    "compiler_contract": COMPILER_CONTRACT})
 
@@ -452,7 +453,7 @@ def compile_prompt(draft: dict[str, Any], prompt: PromptEdit, *, source: Literal
     if source == "llm" and (contains_chinese(prompt.positive) or contains_chinese(prompt.negative)):
         raise WorkbenchError("prompt_language_conflict", "Anima 生成的提示词须使用英文，最终提示词中仍含中文；当前版本未修改。请检查手动标签、画师标签及固定片段，改为英文后重试。")
     validate_prompt_locks(draft.get("requirements"), dump(prompt))
-    return dump(CompiledPrompt(**dump(prompt), mode=draft.get("mode", "faithful"), source=source,
+    return dump(CompiledPrompt(**dump(prompt), mode=draft.get("mode", "creative"), source=source,
                                guidance_version=PROMPT_GUIDANCE_VERSION if source == "llm" else None,
                                manual_tags=tags,
                                scene_intent=declared_scene_choices(draft.get("requirements")),
@@ -592,7 +593,7 @@ def apply_workspace_edit(current: dict[str, Any] | None, incoming: dict[str, Any
                 incoming = {**incoming, "prompt_edit": {"positive": positive, "negative": reviewed["negative"]}}
             else:
                 result["compiled"] = dump(CompiledPrompt(positive="", negative=reviewed["negative"],
-                    source="user", mode=result.get("mode", "faithful"), compiled_token=f"cmp_{uuid4().hex}",
+                    source="user", mode=result.get("mode", "creative"), compiled_token=f"cmp_{uuid4().hex}",
                     inputs_fingerprint=(result.get("compiled") or {}).get("inputs_fingerprint")
                         or digest({"uncompiled_manual_prompt": True}),
                     prompt_fingerprint=digest({"positive": "", "negative": reviewed["negative"]}),

@@ -48,7 +48,7 @@ def test_base_recipes_keep_template_baseline_and_separate_style_from_detail() ->
 
     recipes = {item["id"]: item for item in contract["generation_recipes"]}
     assert contract["default_recipe_id"] == "stable_baseline"
-    assert recipes["stable_baseline"]["parameters"] == {"steps": 35, "cfg": 4.5, "sampler": "er_sde", "scheduler": "normal"}
+    assert recipes["stable_baseline"]["parameters"] == {"steps": 30, "cfg": 4.0, "sampler": "er_sde", "scheduler": "simple"}
     assert recipes["creative_euler"]["objective"] == "creative"
     assert recipes["detail_study"]["evidence"] == "experimental"
     assert contract["parameter_capabilities"]["scheduler"]["mode"] == "editable"
@@ -87,7 +87,7 @@ def test_turbo_uses_standard_recipe_as_default_instead_of_fastest_preview() -> N
 
 
 @pytest.mark.parametrize(("model", "default_recipe", "sampler", "scheduler"), [
-    ("anima_turbo_v1_1", "turbo_v11_baseline", "er_sde", "simple"),
+    ("anima_turbo_v1_1", "turbo_v11_baseline", "euler", "simple"),
     ("animayume_v1_0_final", "yume_creator", "euler_ancestral", "normal"),
     ("miaomiao_harem_anima_v1_6", "miaomiao_creator", "euler", "normal"),
 ])

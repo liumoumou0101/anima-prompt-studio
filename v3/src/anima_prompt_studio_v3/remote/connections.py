@@ -54,9 +54,29 @@ def read_runtime_identity(client, profile):
     if profile.connection_type != 'http':
         return None
     import json
-    from .runtime_identity import confirm_runtime_identity
+    import time
+    from .runtime_identity import confirm_runtime_identity, identity_state
+    from ..storage.runtime_repository import SQLiteRepository
     database = getattr(client, '_identity_database', None)
-    shared = confirm_runtime_identity(database, profile)
+    shared = None
+    if database is not None:
+        repo = SQLiteRepository(database)
+        try:
+            current = None
+            try:
+                current = repo.get_remote_profile(profile.id)
+            except KeyError:
+                current = None
+            if (current is None or current.connection_type != 'http'
+                    or current.http_session_id != profile.http_session_id
+                    or current.http_base_url != profile.http_base_url):
+                raise ComfyAPIError('云端运行时身份已变化，请重新导入当前连接；不能继续旧任务。', code='runtime_identity_session_changed')
+            state = identity_state(repo, profile)
+            if state.get('conflicted'):
+                raise ComfyAPIError('云端运行时身份已变化，请重新导入当前连接；不能继续旧任务。', code='runtime_identity_mismatch')
+            shared = state.get('runtime_id')
+        finally:
+            repo.close()
     expected = profile.http_runtime_id or shared or getattr(client, '_observed_runtime_id', None)
     if not profile.http_gateway and not expected:
         return None
@@ -74,11 +94,13 @@ def read_runtime_identity(client, profile):
         if expected:
             raise ComfyAPIError('无法确认当前运行时身份，请重新导入连接。', code='runtime_identity_unavailable') from None
         return None
-    confirm_runtime_identity(database, profile, identity)
+    if database is not None and (identity != shared or (expected and identity != expected)):
+        confirm_runtime_identity(database, profile, identity)
     if expected and identity != expected:
         raise ComfyAPIError('云端运行时已更换，请重新导入连接；不能继续旧任务。', code='runtime_identity_mismatch')
     if identity:
         client._observed_runtime_id = identity
+    client._identity_verified_at = time.monotonic()
     return identity
 
 

@@ -126,9 +126,29 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
             },
         ]
     elif "moss_image_sft_int8" in model_profiles:
-        default_recipe_id = "moss_baseline"
-        recipes = [_recipe("moss_baseline", "MOSS 中文基线", "baseline", template, "25 步、CFG 2.5、er_sde + simple；原生 shift 5，建议审阅后出图。", "workflow_template")]
-        stages = [{"id": "base", "display_name": "MOSS 单阶段", **template.model_dump(mode="json")} ]
+        is_moss_mj_merge = (
+            workflow.id.removeprefix("official:") == "v3_moss_mj_merge_int8"
+            or any(
+                isinstance(node, dict) and node.get("class_type") == "MOSSMergePreset"
+                for node in workflow.api_workflow.values()
+            )
+        )
+        baseline = RecipeParameters(steps=30, cfg=3.0, sampler="euler", scheduler="sgm_uniform")
+        mj_film = RecipeParameters(steps=35, cfg=2.5, sampler="euler", scheduler="simple")
+        official_50 = baseline.model_copy(update={"steps": 50})
+        fast = RecipeParameters(steps=25, cfg=2.5, sampler="er_sde", scheduler="simple")
+        baseline_recipe = _recipe("moss_baseline", "MOSS 中文基线", "baseline", baseline, "30 步、CFG 3.0、euler + sgm_uniform；原生 shift 5，兼顾质量与速度。", "workflow_template")
+        mj_recipe = _recipe("moss_mj_film", "MJ 电影胶片", "creative", mj_film, "35 步、CFG 2.5、euler + simple；适配 MJ 胶片光影与双 LoRA（FeverDream 0.5 + TJFilmMoss 0.7）。", "workflow_template" if is_moss_mj_merge else "experimental")
+        official_recipe = _recipe("moss_official_50", "官方 50 步精绘", "detail_study", official_50, "Comfy-Org 官方参考步数（50 步、CFG 3.0、euler + sgm_uniform），适合精细场景。", "model_guidance")
+        fast_recipe = _recipe("moss_fast", "25 步快速预览", "speed", fast, "25 步、CFG 2.5、er_sde + simple；用于快速构图试探。", "experimental")
+        if is_moss_mj_merge:
+            default_recipe_id = "moss_mj_film"
+            recipes = [mj_recipe, baseline_recipe, official_recipe, fast_recipe]
+            stages = [{"id": "base", "display_name": "MOSS Base+SFT 融合单阶段", **mj_film.model_dump(mode="json")}]
+        else:
+            default_recipe_id = "moss_baseline"
+            recipes = [baseline_recipe, mj_recipe, official_recipe, fast_recipe]
+            stages = [{"id": "base", "display_name": "MOSS 单阶段", **baseline.model_dump(mode="json")}]
     elif is_dmdx:
         default_recipe_id = "dmdx_4step"
         recipes = [
@@ -161,9 +181,11 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
         stages = [{"id": "base", "display_name": "AnimaYume 1.5 单阶段", **creator.model_dump(mode="json")}]
     elif "wai_anima_v1_0" in model_profiles:
         default_recipe_id = "wai_baseline"
-        baseline = RecipeParameters(steps=25, cfg=4.5, sampler="euler_ancestral", scheduler="normal")
+        baseline = RecipeParameters(steps=28, cfg=4.0, sampler="er_sde", scheduler="simple")
+        euler_a = RecipeParameters(steps=25, cfg=4.5, sampler="euler_ancestral", scheduler="normal")
         recipes = [
-            _recipe("wai_baseline", "WAI 基础生成", "baseline", baseline, "25 步、CFG 4.5、Euler a + normal；使用共享 Qwen3 文本编码器与 Qwen Image VAE。", "workflow_template"),
+            _recipe("wai_baseline", "WAI 推荐基线", "baseline", baseline, "shift 3、28 步、CFG 4.0、er_sde + simple；使用共享 Qwen3 文本编码器与 Qwen Image VAE。", "workflow_template"),
+            _recipe("wai_euler_a", "Euler a 对照", "creative", euler_a, "25 步、CFG 4.5、Euler a + normal，用于同 Seed 风格对照。", "model_guidance"),
         ]
         stages = [{"id": "base", "display_name": "WAI ANIMA 单阶段", **baseline.model_dump(mode="json")}]
     elif is_yume:
@@ -188,12 +210,12 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
         stages = [{"id": "base", "display_name": "MiaoMiao 单阶段", **creator.model_dump(mode="json")}]
     elif is_turbo_v11:
         default_recipe_id = "turbo_v11_baseline"
-        baseline = RecipeParameters(steps=10, cfg=1.0, sampler="er_sde", scheduler="simple")
-        euler = RecipeParameters(steps=10, cfg=1.0, sampler="euler", scheduler="normal")
+        baseline = RecipeParameters(steps=10, cfg=1.0, sampler="euler", scheduler="simple")
+        er_sde = RecipeParameters(steps=10, cfg=1.0, sampler="er_sde", scheduler="simple")
         recipes = [
             _recipe("turbo_v11_preview", "Turbo v1.1 快速预览", "speed", baseline.model_copy(update={"steps": 8}), "8 步快速构图预览。", "model_guidance"),
-            _recipe("turbo_v11_baseline", "Turbo v1.1 稳定基线", "baseline", baseline, "完整 v1.1 模型，不叠加旧 Turbo LoRA。", "workflow_template"),
-            _recipe("turbo_v11_euler", "Euler 对照", "creative", euler, "与 Euler + normal 做固定 Seed 对照。", "experimental"),
+            _recipe("turbo_v11_baseline", "Turbo v1.1 稳定基线", "baseline", baseline, "完整 v1.1 模型，确定性 euler + simple，不叠加旧 Turbo LoRA。", "workflow_template"),
+            _recipe("turbo_v11_er_sde", "er_sde 对照", "creative", er_sde, "与 er_sde + simple 做固定 Seed 对照。", "experimental"),
             _recipe("turbo_v11_upper", "Turbo v1.1 步数上沿", "detail_study", baseline.model_copy(update={"steps": 12}), "推荐区间上沿。", "model_guidance"),
         ]
         stages = [{"id": "base", "display_name": "Turbo v1.1 单阶段", **baseline.model_dump(mode="json")}]

@@ -117,7 +117,7 @@ def test_local_execution_download_and_resume_without_ssh(tmp_path, protocol_serv
     assert submissions[0]["prompt"]["6"]["inputs"]["text"] == "1girl"
     assert submissions[0]["prompt"]["7"]["inputs"]["text"] == "blur"
     assert Path(result.artifacts[0].local_path).read_bytes() == b"simulated-image"
-    assert (Path(result.run.output_dir) / "workflow_api.json").exists()
+    assert (tmp_path / ".anima_meta" / f"{result.run.id}.workflow_api.json").exists()
     resumed = coordinator.resume(result.run, profile, workflow_profile())
     assert resumed.run.state == GenerationRunState.COMPLETED
     assert len(submissions) == 1

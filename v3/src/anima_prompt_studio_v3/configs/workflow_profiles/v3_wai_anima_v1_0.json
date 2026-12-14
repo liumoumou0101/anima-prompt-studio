@@ -30,7 +30,7 @@
       "class_type": "KSampler",
       "inputs": {
         "model": [
-          "1",
+          "2",
           0
         ],
         "positive": [
@@ -46,10 +46,10 @@
           0
         ],
         "seed": 0,
-        "steps": 25,
-        "cfg": 4.5,
-        "sampler_name": "euler_ancestral",
-        "scheduler": "normal",
+        "steps": 28,
+        "cfg": 4.0,
+        "sampler_name": "er_sde",
+        "scheduler": "simple",
         "denoise": 1.0
       },
       "_meta": {
@@ -93,6 +93,19 @@
       },
       "_meta": {
         "title": "模型加载 UNET Loader"
+      }
+    },
+    "2": {
+      "class_type": "ModelSamplingAuraFlow",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "shift": 3.0
+      },
+      "_meta": {
+        "title": "模型采样 AuraFlow Shift"
       }
     },
     "3": {
@@ -203,5 +216,5 @@
     "vae": "qwen_image_vae.safetensors"
   },
   "source_path": "packaged://anima-community/v3_wai_anima_v1_0",
-  "notes": "25 步、CFG 4.5、Euler a + normal；单阶段原生基础图，复用 Qwen3 0.6B 文本编码器和 Qwen Image VAE。"
+  "notes": "shift 3、28 步、CFG 4.0、er_sde + simple；单阶段原生基础图，复用 Qwen3 0.6B 文本编码器和 Qwen Image VAE。"
 }

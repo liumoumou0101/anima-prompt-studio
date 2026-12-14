@@ -149,7 +149,7 @@ it.each(["standalone", "historical"])("starts a fresh MOSS workspace from %s and
   await waitFor(()=>expect(screen.getByLabelText("原文")).toHaveValue(""));
   expect(requestKey).toBeTruthy();
   expect(requestBody.draft).toMatchObject({model_profile:mossId,generation_settings:{
-    width:1024,height:1024,steps:25,cfg:2.5,seed:"-1",remote_profile_id:null,execution_policy:{mode:"auto",preferredEnvironmentIds:[]},
+    width:1024,height:1024,steps:30,cfg:3,seed:"-1",remote_profile_id:null,execution_policy:{mode:"auto",preferredEnvironmentIds:[]},
     creation_configuration:{workflow:{id:mossFlow,revision:""},parameterOverrides:{},resourceRequirements:[],seedMode:"random"},
   }});
   expect(requestBody.draft).not.toHaveProperty("generation_source");
@@ -911,10 +911,10 @@ it("submits MOSS directly and explicitly recovers an uncertain response without 
   expect(bodies[0].settings).toMatchObject({
     width: 1024,
     height: 1024,
-    steps: 25,
-    cfg: 2.5,
-    sampler: "er_sde",
-    scheduler: "simple",
+    steps: 30,
+    cfg: 3,
+    sampler: "euler",
+    scheduler: "sgm_uniform",
   });
   expect(bodies[0]).toMatchObject({
     remote_profile_id: "cloud",

@@ -19,6 +19,7 @@ WINDOWS_RESERVED_NAMES = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+META_DIR_NAME = ".anima_meta"
 
 
 def default_output_root() -> Path:
@@ -45,15 +46,8 @@ class ResultOrganizer:
             output = Path(run.output_dir)
             output.mkdir(parents=True, exist_ok=True)
             return output
-        subject = job.effective_subject_mode().value
         created = run.created_at.astimezone()
-        output = self.root.joinpath(
-            sanitize_path_segment(job.project_name, "未命名项目"),
-            sanitize_path_segment(subject),
-            sanitize_path_segment(job.model_profile_id),
-            created.strftime("%Y-%m-%d"),
-            f"{created.strftime('%H%M%S')}_{run.id[:8]}",
-        )
+        output = self.root / created.strftime("%Y-%m-%d")
         root_resolved = self.root.resolve()
         output_resolved = output.resolve()
         if root_resolved != output_resolved and root_resolved not in output_resolved.parents:
@@ -61,6 +55,17 @@ class ResultOrganizer:
         output.mkdir(parents=True, exist_ok=True)
         run.output_dir = str(output)
         return output
+
+    def meta_directory(self) -> Path:
+        meta_dir = self.root / META_DIR_NAME
+        meta_dir.mkdir(parents=True, exist_ok=True)
+        return meta_dir
+
+    def manifest_path(self, run: GenerationRun) -> Path:
+        return self.meta_directory() / f"{run.id}.manifest.json"
+
+    def workflow_path(self, run: GenerationRun) -> Path:
+        return self.meta_directory() / f"{run.id}.workflow_api.json"
 
     def save_artifact(
         self,
@@ -76,8 +81,14 @@ class ResultOrganizer:
         if not suffix or len(suffix) > 10:
             suffix = mimetypes.guess_extension(mime_type.split(";", 1)[0]) or ".bin"
         seed = run.request_json.get("resolved_seed", job.generation_params.seed)
-        stem = sanitize_path_segment(job.project_name, "anima", 48)
-        filename = f"{stem}_{run.created_at.astimezone().strftime('%H%M%S')}_seed{seed}_{index:02d}{suffix}"
+        stamp = run.created_at.astimezone().strftime("%H%M%S")
+        model_raw = job.model_profile_id.replace("anima_", "").replace("_v1", "")
+        model_short = sanitize_path_segment(model_raw, "anima", 24)
+        stem = sanitize_path_segment(job.project_name, "anima", 32)
+        if stem.casefold() != model_short.casefold():
+            filename = f"{stamp}_{model_short}_{stem}_seed{seed}_{index:02d}{suffix}"
+        else:
+            filename = f"{stamp}_{model_short}_seed{seed}_{index:02d}{suffix}"
         target = output_dir / filename
         digest = hashlib.sha256(content).hexdigest()
         collision = 1
@@ -119,15 +130,15 @@ class ResultOrganizer:
         run: GenerationRun,
         artifacts: list[GenerationArtifact],
     ) -> None:
-        output_dir = self.output_directory(job, run)
+        self.output_directory(job, run)
         manifest = {
             "schema_version": "2.0",
             "generation_run": run.model_dump(mode="json", exclude={"actual_workflow"}),
             "prompt_job": job.task_package(),
             "artifacts": [artifact.model_dump(mode="json") for artifact in artifacts],
         }
-        self._atomic_json(output_dir / "manifest.json", manifest)
-        self._atomic_json(output_dir / "workflow_api.json", run.actual_workflow)
+        self._atomic_json(self.manifest_path(run), manifest)
+        self._atomic_json(self.workflow_path(run), run.actual_workflow)
 
     @staticmethod
     def _atomic_json(path: Path, payload: dict) -> None:

@@ -694,7 +694,7 @@ def test_v3_settings_can_test_ssh_tunnel_and_comfyui_without_v2_ui(
     assert inspected.status_code == 200
     report = inspected.json()["workflow_inspection"]
     assert report["remote_profile_id"] == "v3-ready"
-    assert len(report["items"]) == 13
+    assert len(report["items"]) == 14
     assert all(item["state"] == "missing_nodes" for item in report["items"])
     assert events[-1] == "close"
 
@@ -716,19 +716,19 @@ def test_workflow_management_requires_session_and_imports_copies(reference_db, t
     headers = {"X-Anima-Session": exchanged.json()["session_token"], "Origin": ORIGIN}
     report = client.get(path, headers=headers)
     assert report.status_code == 200
-    assert len(report.json()["items"]) == 13
+    assert len(report.json()["items"]) == 14
     assert all(i["state"] == "unchecked" for i in report.json()["items"])
     exported = client.get("/api/v3/workflows/export/23_Turbo_v1.1", headers=headers)
     library = client.get("/api/v3/workflows/catalog", headers=headers)
     assert library.status_code == 200
-    assert len(library.json()["items"]) == 13
+    assert len(library.json()["items"]) == 14
     preview = client.post("/api/v3/workflows/preview", json=exported.json(), headers=headers)
     assert preview.status_code == 200
-    assert len(catalog(database)) == 13
+    assert len(catalog(database)) == 14
     imported = client.post("/api/v3/workflows/import", json=exported.json(), headers=headers)
     assert imported.status_code == 200
     assert imported.json()["id"].startswith("user:")
-    assert len(catalog(database)) == 14
+    assert len(catalog(database)) == 15
     disabled = client.put("/api/v3/workflows/23_Turbo_v1.1/enabled", json={"enabled": False}, headers=headers)
     assert disabled.status_code == 200
     diagnostics = client.get(path + "/diagnostics", headers=headers).text

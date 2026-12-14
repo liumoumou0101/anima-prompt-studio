@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
-from anima_prompt_studio.domain.execution_models import WorkflowProfile, RemoteCredentials, RemoteAuthType
+from anima_prompt_studio.domain.execution_models import LoRAExtension, WorkflowProfile, RemoteCredentials, RemoteAuthType
 from anima_prompt_studio_v3.storage.runtime_repository import SQLiteRepository
 from anima_prompt_studio_v3.remote.comfy_client import ComfyUIClient
 from anima_prompt_studio_v3.remote.connections import connection_factory, client_for_connection
@@ -67,6 +67,35 @@ def fingerprint(profile):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
+def _attach_compatible_lora_extension(profile, source_id):
+    """Re-attach a trusted catalog LoRA extension to user copies that kept its wiring."""
+    if profile.lora_slots or profile._lora_extension is not None or not source_id:
+        return profile
+    manifest = workflow_catalog_manifest()
+    declaration = manifest["templates"].get(str(source_id).removeprefix("official:"))
+    ext_name = declaration.get("lora_extension") if declaration else None
+    if not ext_name or ext_name not in manifest.get("lora_extensions", {}):
+        return profile
+    extension = LoRAExtension.model_validate(manifest["lora_extensions"][ext_name])
+    graph = profile.api_workflow
+    model_source = list(extension.model_source)
+    model_node = graph.get(model_source[0], {})
+    if model_node.get("class_type") not in {"UNETLoader", "CheckpointLoaderSimple", "MOSSMergePreset"}:
+        return profile
+    if any(graph.get(t.node_id, {}).get("inputs", {}).get(t.input_name) != model_source for t in extension.model_targets):
+        return profile
+    if extension.loader == "LoraLoader":
+        if extension.clip_source is None or not extension.clip_targets:
+            return profile
+        clip_source = list(extension.clip_source)
+        if graph.get(clip_source[0], {}).get("class_type") != "CLIPLoader":
+            return profile
+        if any(graph.get(t.node_id, {}).get("inputs", {}).get(t.input_name) != clip_source for t in extension.clip_targets):
+            return profile
+    profile._lora_extension = extension
+    return profile
+
+
 def catalog(database, *, repository=None, include_removed=False):
     official = {p.id: p for p in packaged_workflow_profiles()}
     repo = repository if repository is not None else SQLiteRepository(database)
@@ -77,11 +106,14 @@ def catalog(database, *, repository=None, include_removed=False):
             old = repo.get_setting("workflow_template_revision:" + p.id)
             if p.id in official and (revision == workflow_revision(official[p.id]) or revision == old):
                 continue
+            source = repo.get_setting("workflow_source:" + p.id)
+            source_id = source.get("id") if isinstance(source, dict) else p.id
+            p = _attach_compatible_lora_extension(p.model_copy(deep=True), source_id)
             result.append((p, "user"))
         user_ids = {p.id for p, _ in result}
         for p in official.values():
             # Official dimensions are runtime bindings, not a dependency on a
-            # third-party UI resolution picker left over from the author's graph.
+            # third-party UI resolution picker left over from an author's graph.
             p = p.model_copy(deep=True)
             dimension_nodes = set()
             for name, default in (("width", 896), ("height", 1152)):
@@ -90,7 +122,7 @@ def catalog(database, *, repository=None, include_removed=False):
                 value = inputs[binding.input_name]
                 if isinstance(value, list):
                     dimension_nodes.add(value[0])
-                inputs[binding.input_name] = 1024 if "moss_image_sft_int8" in p.compatible_model_profiles else default
+                    inputs[binding.input_name] = 1024 if "moss_image_sft_int8" in p.compatible_model_profiles else default
             for node_id in dimension_nodes:
                 referenced = any(isinstance(value, list) and value and value[0] == node_id
                                  for node in p.api_workflow.values() for value in node.get("inputs", {}).values())

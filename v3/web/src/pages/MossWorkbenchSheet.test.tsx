@@ -92,7 +92,7 @@ it("keeps parameter edits pending across Sheet closes and submits only the confi
   fireEvent.change(screen.getByLabelText("宽度", { exact: true }), { target: { value: "768" } });
   fireEvent.change(screen.getByLabelText("Seed", { exact: true }), { target: { value: "8798399215689017476" } });
   expect(JSON.parse(localStorage.getItem("moss-workbench-v1")!).configuration).toEqual(savedConfiguration);
-  expect(view.container.querySelector(".moss-condition-summary")).toHaveTextContent("1024 × 1024 · 1 张 · 25 步 · CFG 2.5");
+  expect(view.container.querySelector(".moss-condition-summary")).toHaveTextContent("1024 × 1024 · 1 张 · 30 步 · CFG 3");
   expect(screen.getByRole("button", { name: "生成图像" })).toBeDisabled();
   expect(screen.getByLabelText("本次出图文本", { exact: true })).toHaveValue(original);
   fireEvent.click(screen.getByRole("button", { name: "关闭辅助设置" }));

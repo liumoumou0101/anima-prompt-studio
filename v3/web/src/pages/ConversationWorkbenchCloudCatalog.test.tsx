@@ -38,13 +38,13 @@ it("uses bootstrap models and applies suggestions through the workbench draft wh
   render(<MemoryRouter><ConversationWorkbenchPage remoteEnabled modelProfiles={[{id:"wai_anima_v1_0",display_name:"WAI registered",variant:"community"}]}/></MemoryRouter>);
   await screen.findByLabelText("正向提示词");
   fireEvent.click(screen.getByRole("button",{name:"生成参数"}));
+  fireEvent.click(screen.getByText("高级：云端模型目录与服务器映射", {selector: "summary"}));
   await screen.findByText("文件齐全");
   expect(screen.getByRole("option",{name:"测试云端 · https://cloud.example.test"})).toBeInTheDocument();
   expect(screen.getByLabelText("模型")).toHaveValue("wai_anima_v1_0");
   expect(screen.getByLabelText("模型").querySelectorAll("option")).toHaveLength(1);
   fireEvent.change(screen.getByLabelText("正向提示词"),{target:{value:"edited cat in green"}});
   fireEvent.change(screen.getByLabelText("Steps"),{target:{value:"19"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   fireEvent.click(screen.getByRole("button",{name:"刷新云端目录"}));
   await waitFor(()=>expect(screen.getByRole("button",{name:"刷新云端目录"})).toBeEnabled());
   expect(screen.getByLabelText("Steps")).toHaveValue("19");

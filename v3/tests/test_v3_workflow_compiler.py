@@ -39,7 +39,7 @@ def test_missing_parameters_use_v3_defaults_even_for_old_quality_label():
         settings=V2GenerationSettings(preset_id="quality"),
     ).job
     assert (job.generation_params.steps, job.generation_params.cfg,
-        job.generation_params.sampler, job.generation_params.scheduler) == (35, 4.5, "euler", "normal")
+        job.generation_params.sampler, job.generation_params.scheduler) == (30, 4.0, "er_sde", "simple")
 
 
 def test_hires_manual_base_parameters_do_not_reset_refiner():

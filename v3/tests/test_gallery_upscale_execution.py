@@ -74,7 +74,9 @@ def test_gallery_uses_live_super_resolution_assets_and_registers_result(
         assert graph["LoadImage"]["image"].startswith("anima_gallery/") and source in state["uploaded_body"]
         output = root / job["resultPath"]
         assert output != image and output.read_bytes() == state["view_data"]
-        manifest = json.loads((output.parent / "manifest.json").read_text(encoding="utf-8"))
+        meta_manifests = list((root / ".anima_meta").glob("*.manifest.json"))
+        assert meta_manifests
+        manifest = json.loads(meta_manifests[0].read_text(encoding="utf-8"))
         metadata = manifest["generation_run"]["request_json"]["render_metadata"]
         assert metadata["upscale_model"] == model and not metadata["diffusion_redraw"]
         assert any(item["path"] == job["resultPath"] for item in service.list_assets(refresh=True)["items"])

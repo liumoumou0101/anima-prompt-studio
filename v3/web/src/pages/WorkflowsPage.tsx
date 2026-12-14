@@ -1,7 +1,7 @@
 import {useEffect, useState} from "react";
 import {Link, useSearchParams} from "react-router-dom";
 import {apiRequest} from "../lib/api";
-import {modelProfileChoices} from "../lib/modelProfiles";
+import {allModelProfileChoices} from "../lib/modelProfiles";
 import type {ModelProfileOption, WorkflowParameterSchema} from "../lib/types";
 import {WorkflowManager} from "../components/WorkflowManager";
 import {workflowLabel, workflowName} from "../lib/workflowTargets";
@@ -9,7 +9,7 @@ import {workflowLabel, workflowName} from "../lib/workflowTargets";
 type Template = {parameter_schema?: WorkflowParameterSchema; workflow_id: string; display_name: string; revision: string; origin: string; enabled: boolean;
   experimental: boolean; model_profiles: string[]; workflow_kind: string; notes: string; nodes: string[];
   assets: {key: string; value: string; node_type: string}[]; source?: {id: string; revision: string} | null};
-type Environment = {connection_type?: "ssh" | "local"; id: string; display_name: string; enabled: boolean; host_fingerprint_confirmed: boolean; auth_type: string; has_saved_password: boolean};
+type Environment = {connection_type?: "ssh" | "local" | "http"; id: string; display_name: string; enabled: boolean; host_fingerprint_confirmed: boolean; auth_type: string; has_saved_password: boolean};
 type Document = {schema: string; profile: {display_name: string; compatible_model_profiles: string[]; notes?: string; [key: string]: unknown}};
 
 export function WorkflowsPage({enabled, modelProfiles}: {enabled: boolean; modelProfiles?: ModelProfileOption[]}) {
@@ -32,7 +32,7 @@ export function WorkflowsPage({enabled, modelProfiles}: {enabled: boolean; model
   const [password, setPassword] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [versions, setVersions] = useState<{revision: string; display_name: string}[]>([]);
-  const choices = modelProfileChoices(modelProfiles);
+  const choices = allModelProfileChoices(modelProfiles);
   const selected = items.find(item => item.workflow_id === selectedId);
   const remote = environments.find(item => item.id === remoteId);
   const filtered = items.filter(item => (!model || item.model_profiles.includes(model)) && `${workflowLabel(item)} ${item.display_name} ${item.workflow_id} ${item.notes}`.toLowerCase().includes(query.toLowerCase()));
@@ -118,14 +118,14 @@ export function WorkflowsPage({enabled, modelProfiles}: {enabled: boolean; model
           </section>}
         </>}
         {view === "environment" && <section aria-label="执行环境设置">
-          <label>执行环境<select value={remoteId} onChange={e => {setRemoteId(e.target.value); setPassword(""); setPassphrase("");}}><option value="">选择执行环境</option>{environments.map(item => <option key={item.id} value={item.id}>{item.display_name} · {item.connection_type === "local" ? "本地 ComfyUI" : "云端 SSH"}{item.enabled ? "" : " · 已停用"}</option>)}</select></label>
-          <p><Link to="/settings">管理连接配置</Link> · 支持本地 ComfyUI 直连与云端 SSH 环境。</p>
+          <label>执行环境<select value={remoteId} onChange={e => {setRemoteId(e.target.value); setPassword(""); setPassphrase("");}}><option value="">选择执行环境</option>{environments.map(item => <option key={item.id} value={item.id}>{item.display_name} · {item.connection_type === "local" ? "本地 ComfyUI" : item.connection_type === "http" ? "云端临时 HTTP" : "云端 SSH"}{item.enabled ? "" : " · 已停用"}</option>)}</select></label>
+          <p><Link to="/settings">管理连接配置</Link> · 支持本地 ComfyUI 直连、云端临时 HTTP 与 SSH 环境。</p>
           {!environments.length && <p>尚未添加执行环境。仍可离线导入、编辑和保存本地模板。</p>}
           {remote && <>
-            <p>{remote.enabled ? "连接已启用" : "连接已停用"} · {remote.connection_type === "local" ? "本机 ComfyUI 直连" : remote.host_fingerprint_confirmed ? "SSH 指纹已确认" : "请先在设置中确认 SSH 指纹"}</p>
-            {remote.auth_type === "password" && <label>本次连接密码{remote.has_saved_password && "（已保存时可留空）"}<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} /></label>}
-            {remote.auth_type === "private_key" && <label>本次私钥口令<input type="password" autoComplete="off" value={passphrase} onChange={e => setPassphrase(e.target.value)} /></label>}
-            {selected && <WorkflowManager key={`${remoteId}:${selectedId}`} remoteId={remoteId} workflowId={selectedId} password={password} passphrase={passphrase} expanded onDocument={remote.connection_type === "local" ? undefined : receive} />}
+            <p>{remote.enabled ? "连接已启用" : "连接已停用"} · {remote.connection_type === "local" ? "本机 ComfyUI 直连" : remote.connection_type === "http" ? "云端临时 HTTP 连接" : remote.host_fingerprint_confirmed ? "SSH 指纹已确认" : "请先在设置中确认 SSH 指纹"}</p>
+            {remote.connection_type !== "local" && remote.connection_type !== "http" && remote.auth_type === "password" && <label>本次连接密码{remote.has_saved_password && "（已保存时可留空）"}<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)} /></label>}
+            {remote.connection_type !== "local" && remote.connection_type !== "http" && remote.auth_type === "private_key" && <label>本次私钥口令<input type="password" autoComplete="off" value={passphrase} onChange={e => setPassphrase(e.target.value)} /></label>}
+            {selected && <WorkflowManager key={`${remoteId}:${selectedId}`} remoteId={remoteId} workflowId={selectedId} password={password} passphrase={passphrase} expanded onDocument={remote.connection_type !== "local" && remote.connection_type !== "http" ? receive : undefined} />}
           </>}
         </section>}
       </div>

@@ -11,9 +11,25 @@ import type {
 } from "../lib/types";
 import {editableRequirements, type ConversationRecord} from "../lib/conversation";
 import {LoraResources} from "../components/LoraResources";
-import {useLoraPreparation} from "../lib/loraLibrary";
+import {libraryPath, useLoraPreparation, type LibraryListing} from "../lib/loraLibrary";
 import {MOSS_IMAGE_MODEL as MODEL,workbenchPathForModel,workspaceUrl} from "../lib/workbenchRoute";
 import {mossWorkspacePrompt} from "../lib/mossWorkspacePrompt";
+import {
+  MOSS_LAYOUT_PRESETS,
+  MOSS_MJ_MERGE_WORKFLOW,
+  MOSS_MJ_SAMPLING,
+  MOSS_MJ_STYLE_PRESETS,
+  MOSS_PALETTE_PRESETS,
+  MOSS_STANDARD_WORKFLOW,
+  applyMossStyleConfiguration,
+  getMossMjPreset,
+  isMjLoraItem,
+  isMjStyleActive,
+  matchPresetLorasFromLibrary,
+  mergeMjNegativePrompt,
+  stripMjLoraRequirements,
+  type MossMjPresetId,
+} from "../lib/mossMjStyle";
 import {defaultGenerationSettings} from "../lib/generationSettings";
 import { basicWorkflowSchema } from "../lib/workflowParameterSchema";
 import {targetReady} from "../lib/workflowTargets";
@@ -42,7 +58,7 @@ import {GallerySourcePreview} from "../components/GallerySourcePreview";
 import {MossNegativePrompt} from "../components/MossNegativePrompt";
 import "./MossWorkbenchPage.css";
 const KEY = "moss-workbench-v1";
-const WORKFLOW = "v3_moss_image_sft_int8";
+const WORKFLOW = MOSS_STANDARD_WORKFLOW;
 function rejectedBeforeAcceptance(error: unknown): error is ApiClientError {
   return error instanceof ApiClientError && (error.details?.accepted === false || [
     "invalid_request", "remote_not_configured", "workflow_incompatible", "incompatible_workflow", "incompatible_model",
@@ -51,7 +67,7 @@ function rejectedBeforeAcceptance(error: unknown): error is ApiClientError {
     "runtime_identity_mismatch", "runtime_identity_unavailable", "http_credentials_missing", "direct_preparation_timeout",
   ].includes(error.code));
 }
-type Mode = "raw" | "polish" | "expand";
+type Mode = "raw" | "polish" | "expand" | "mj_film";
 type PendingDirectSubmission = {
   protocol: "direct-v1";
   clientRequestId: string;
@@ -83,16 +99,17 @@ type Suggestion = {
 const baseline = {
   width: 1024,
   height: 1024,
-  steps: 25,
-  cfg: 2.5,
-  sampler: "er_sde",
-  scheduler: "simple",
+  steps: 30,
+  cfg: 3.0,
+  sampler: "euler",
+  scheduler: "sgm_uniform",
   seed: "-1",
   batch_size: 1,
 };
 function mossSchema(workflowId:string, revision:string) {
   const schema=basicWorkflowSchema(workflowId,revision);
-  schema.fields=schema.fields.map(field=>({...field,default:baseline[field.key as keyof typeof baseline]??field.default,
+  const defaults = workflowId === MOSS_MJ_MERGE_WORKFLOW ? {...baseline, ...MOSS_MJ_SAMPLING} : baseline;
+  schema.fields=schema.fields.map(field=>({...field,default:defaults[field.key as keyof typeof defaults]??field.default,
     ...(["width","height"].includes(field.key)?{step:16}:{})}));
   return schema;
 }
@@ -109,6 +126,10 @@ type Draft = {
   source: string;
   negative: string;
   mode: Mode;
+  mjPreset?: MossMjPresetId;
+  mjLayout?: string;
+  mjPalette?: string;
+  mjManualSingleSft?: boolean;
   suggestion: Suggestion | null;
   adopted: boolean;
   suggestionAdopted: boolean;
@@ -237,6 +258,8 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
   const [parametersPending, setParametersPending] = useState(false);
   const [creatingWorkspace,setCreatingWorkspace]=useState(false);
   const [error, setError] = useState("");
+  const [mjBusy, setMjBusy] = useState(false);
+  const [mjNotice, setMjNotice] = useState("");
   const [intent, setIntent] = useState<GenerationIntentRecord | null>(null);
   const [run, setRun] = useState<GenerationRunRecord | null>(null);
   useEffect(()=>{
@@ -245,7 +268,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
     const path=sourceWorkspace ? `/api/v3/workspaces/${encodeURIComponent(sourceWorkspace.id)}/runs?limit=30` : "/api/v3/generation-runs?limit=30";
     void apiRequest<{items:GenerationRunRecord[]}>(path,{signal:controller.signal}).then(result=>{
       if(controller.signal.aborted)return;
-      const latest=result.items?.find(item=>item.source?.model_profile===MODEL || (!item.source?.model_profile && item.workflow_profile_id===WORKFLOW));
+      const latest=result.items?.find(item=>item.source?.model_profile===MODEL || (!item.source?.model_profile && (item.workflow_profile_id===WORKFLOW || item.workflow_profile_id===MOSS_MJ_MERGE_WORKFLOW)));
       if(!latest)return;
       setDraft(current=>current.lastRunId?current:{...current,lastRunId:latest.id});
       if(!paneChosen.current && revision.current===0)setRightPane("results");
@@ -299,6 +322,33 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
   const readyWorkflow=snapshot ? snapshotValid && (policy.mode!=="pinned" || Boolean(policy.environmentId)) : Boolean(target?.template_revision);
   const loraRemote=policy.mode==="pinned"?policy.environmentId:target?.remote_profile_id;
   const loraPrep=useLoraPreparation(remoteEnabled?loraRemote:undefined,configuration.resourceRequirements);
+  const mjActive = isMjStyleActive(configuration);
+  const activeMjPreset = getMossMjPreset(draft.mjPreset);
+  const mjLoraCount = configuration.resourceRequirements.filter((item) => item.enabled !== false && isMjLoraItem(item)).length;
+  const resolveTargetForWorkflow = (wfId: string) => {
+    const list = targets.filter((t) => t.compatible_model_profiles.includes(MODEL) && t.workflow_profile_id === wfId);
+    if (policy.mode === "pinned") {
+      return policy.environmentId
+        ? list.find((t) => t.remote_profile_id === policy.environmentId)
+        : list.find(targetReady) || list[0];
+    }
+    return policy.preferredEnvironmentIds.map((id) => list.find((t) => t.remote_profile_id === id)).find(Boolean) || list[0];
+  };
+  const standardTarget = resolveTargetForWorkflow(MOSS_STANDARD_WORKFLOW);
+  const mergeTarget = resolveTargetForWorkflow(MOSS_MJ_MERGE_WORKFLOW);
+  const mergeTargetReady = Boolean(mergeTarget && targetReady(mergeTarget));
+  useEffect(() => {
+    if (!mjActive || snapshot || draft.mjManualSingleSft || !mergeTargetReady || !mergeTarget) return;
+    if (workflowId === MOSS_MJ_MERGE_WORKFLOW) return;
+    setDraft((d) => ({
+      ...d,
+      configuration: applyMossStyleConfiguration(d.configuration, "mj", {
+        workflowId: MOSS_MJ_MERGE_WORKFLOW,
+        target: mergeTarget,
+        resourceRequirements: d.configuration.resourceRequirements,
+      }),
+    }));
+  }, [mjActive, snapshot, draft.mjManualSingleSft, mergeTargetReady, mergeTarget?.template_revision, workflowId]);
   const values = resolveConfiguration(configuration, schema);
   const dimensionsValid =
     Number(values.values.width) % 16 === 0 &&
@@ -392,6 +442,133 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
         adopted:keepConfirmedOutput,outputEdited:keepConfirmedOutput && d.outputEdited,output:keepConfirmedOutput?d.output:""};
     });
   }
+  async function loadMjLoras(presetId: MossMjPresetId, currentItems = configuration.resourceRequirements) {
+    const preset = getMossMjPreset(presetId);
+    if (preset.loras.length === 0) {
+      return matchPresetLorasFromLibrary(presetId, [], currentItems);
+    }
+    const list = await apiRequest<LibraryListing>(libraryPath);
+    let matched = matchPresetLorasFromLibrary(presetId, list.items || [], currentItems);
+    if (matched.missingLabels.length > 0) {
+      try {
+        const scanned = await apiRequest<LibraryListing>(`${libraryPath}/scan`, { method: "POST" });
+        matched = matchPresetLorasFromLibrary(presetId, scanned.items || [], currentItems);
+      } catch {
+        /* Keep initial library match if scan fails. */
+      }
+    }
+    return matched;
+  }
+  async function switchStyle(style: "standard" | "mj", nextPresetId?: MossMjPresetId) {
+    if (generationBusy || Boolean(draft.pending) || Boolean(snapshot) || mjBusy) return;
+    setError("");
+    if (style === "standard") {
+      setMjNotice("");
+      setDraft((d) => ({
+        ...d,
+        mjManualSingleSft: false,
+        configuration: applyMossStyleConfiguration(configuration, "standard", {
+          workflowId: MOSS_STANDARD_WORKFLOW,
+          target: standardTarget,
+        }),
+      }));
+      return;
+    }
+    const preset = getMossMjPreset(nextPresetId || draft.mjPreset);
+    setMjBusy(true);
+    setMjNotice("");
+    const preferredWorkflowId = mergeTargetReady && !draft.mjManualSingleSft ? MOSS_MJ_MERGE_WORKFLOW : MOSS_STANDARD_WORKFLOW;
+    const preferredTarget = preferredWorkflowId === MOSS_MJ_MERGE_WORKFLOW ? mergeTarget : standardTarget;
+    try {
+      const matched = await loadMjLoras(preset.id, configuration.resourceRequirements);
+      if (!mounted.current) return;
+      setDraft((d) => ({
+        ...d,
+        mjPreset: preset.id,
+        configuration: applyMossStyleConfiguration(configuration, "mj", {
+          workflowId: preferredWorkflowId,
+          target: preferredTarget,
+          resourceRequirements: matched.items,
+        }),
+      }));
+      const notes: string[] = [`已切到「${preset.label}」`];
+      if (preset.loras.length === 0) {
+        notes.push("纯 Base+SFT 融合，已自动关闭写实胶片 LoRA");
+      } else {
+        if (matched.matchedLabels.length) notes.push(`已挂载 ${matched.matchedLabels.join(" + ")}`);
+        if (matched.missingLabels.length) notes.push(`本地 LoRA 库未找到：${matched.missingLabels.join("、")}`);
+      }
+      if (!mergeTargetReady) notes.push("当前云端未就绪融合插件，已用单 SFT 模式");
+      setMjNotice(notes.join("；"));
+    } catch {
+      if (!mounted.current) return;
+      setDraft((d) => ({
+        ...d,
+        mjPreset: preset.id,
+        configuration: applyMossStyleConfiguration(configuration, "mj", {
+          workflowId: preferredWorkflowId,
+          target: preferredTarget,
+          resourceRequirements: preset.loras.length === 0 ? stripMjLoraRequirements(configuration.resourceRequirements) : configuration.resourceRequirements,
+        }),
+      }));
+      setMjNotice(`已切换「${preset.label}」采样参数（35 步 / CFG 2.5）；暂时未能读取本地 LoRA 库。`);
+    } finally {
+      if (mounted.current) setMjBusy(false);
+    }
+  }
+  function selectMossWorkflow(nextWorkflowId: string) {
+    if (generationBusy || Boolean(draft.pending) || Boolean(snapshot)) return;
+    const nextTarget = resolveTargetForWorkflow(nextWorkflowId);
+    const nextStyle = nextWorkflowId === MOSS_MJ_MERGE_WORKFLOW || mjActive ? "mj" : "standard";
+    setDraft((d) => ({
+      ...d,
+      mjManualSingleSft: nextStyle === "mj" && nextWorkflowId === MOSS_STANDARD_WORKFLOW,
+      configuration: applyMossStyleConfiguration(configuration, nextStyle, {
+        workflowId: nextWorkflowId,
+        target: nextTarget,
+        resourceRequirements: configuration.resourceRequirements,
+      }),
+    }));
+  }
+  async function applyMjLorasOnly() {
+    if (generationBusy || Boolean(draft.pending) || Boolean(snapshot) || mjBusy) return;
+    setMjBusy(true);
+    setMjNotice("");
+    try {
+      const matched = await loadMjLoras(activeMjPreset.id, configuration.resourceRequirements);
+      if (!mounted.current) return;
+      setDraft((d) => ({
+        ...d,
+        configuration: { ...configuration, resourceRequirements: matched.items },
+      }));
+      if (activeMjPreset.loras.length === 0) {
+        setMjNotice(`「${activeMjPreset.label}」不使用写实胶片 LoRA，已清理 MJ LoRA 并保留其他自定义 LoRA。`);
+        return;
+      }
+      const notes: string[] = [];
+      if (matched.matchedLabels.length) notes.push(`已应用 ${matched.matchedLabels.join(" + ")}`);
+      if (matched.missingLabels.length) notes.push(`未找到：${matched.missingLabels.join("、")}`);
+      setMjNotice(notes.join("；") || "未在本地 LoRA 库找到对应 MJ LoRA。");
+    } catch {
+      if (mounted.current) setMjNotice("读取本地 LoRA 库失败，请检查后端服务状态。");
+    } finally {
+      if (mounted.current) setMjBusy(false);
+    }
+  }
+  function removeMjLorasOnly() {
+    if (generationBusy || Boolean(draft.pending) || Boolean(snapshot)) return;
+    setDraft((d) => ({
+      ...d,
+      configuration: { ...configuration, resourceRequirements: stripMjLoraRequirements(configuration.resourceRequirements) },
+    }));
+    setMjNotice("已移除 MJ 推荐 LoRA，保留其他自定义 LoRA。");
+  }
+  function appendMjNegativePreset() {
+    const merged = mergeMjNegativePrompt(draft.negative, activeMjPreset.negativePreset);
+    edit({ negative: merged });
+    setNegativeOpen(true);
+    setMjNotice(`已将「${activeMjPreset.label}」推荐排除词填入负向提示词。`);
+  }
   async function assist() {
     const ticket = ++revision.current;
     setToolsSection(undefined);
@@ -406,6 +583,13 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
             source_text: draft.source,
             negative_prompt: draft.negative,
             mode: draft.mode,
+            ...(draft.mode === "mj_film"
+              ? {
+                  style_preset: activeMjPreset.id,
+                  ...(draft.mjLayout ? { layout_preset: draft.mjLayout } : {}),
+                  ...(draft.mjPalette ? { palette_preset: draft.mjPalette } : {}),
+                }
+              : {}),
           }),
         },
       );
@@ -531,14 +715,15 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       }
     }
   }
-  async function saveConditions(record: ConversationRecord, nextConfiguration=configuration, nextSchema=schema, detachSource=false):Promise<ConversationRecord> {
+  async function saveConditions(record: ConversationRecord, nextConfiguration=configuration, nextSchema=schema, detachSource=false, overrideOutput?:string):Promise<ConversationRecord> {
+    const activeOutput = overrideOutput !== undefined ? overrideOutput : output;
     const previous=record.draft.generation_settings || defaultGenerationSettings();
     const priorConfig=configurationFromSettings(previous,MODEL,undefined,{preserveSnapshot:true});
     const priorPolicy=previous.execution_policy || (previous.remote_profile_id || snapshot?.remote_profile_id ?
       {mode:"pinned",environmentId:previous.remote_profile_id || snapshot?.remote_profile_id} : {mode:"auto",preferredEnvironmentIds:[]});
     const requirements=editableRequirements(record);
     const resourcesChanged=JSON.stringify(nextConfiguration.resourceRequirements)!==JSON.stringify(requirements.loras);
-    if(!detachSource && !resourcesChanged && record.draft.compiled?.compiled_token && record.draft.compiled.positive===output && record.draft.compiled.negative===draft.negative &&
+    if(!detachSource && !resourcesChanged && record.draft.compiled?.compiled_token && record.draft.compiled.positive===activeOutput && record.draft.compiled.negative===draft.negative &&
       JSON.stringify(priorConfig)===JSON.stringify(nextConfiguration) && JSON.stringify(policy)===JSON.stringify(priorPolicy)) return record;
     const settings={...settingsFromConfiguration(nextConfiguration,previous,nextSchema),remote_profile_id:policy.mode==="pinned"?policy.environmentId:null,execution_policy:policy};
     const {positive_text,excluded_text,input_mode,natural_text,selected_tags,suppressed_tags,mode}=record.draft;
@@ -546,7 +731,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       revision:record.revision,title:record.title,draft:{model_profile:MODEL,mode,positive_text,excluded_text,input_mode,natural_text,selected_tags,suppressed_tags,
         ...(detachSource?{detach_generation_source:true}:{}),
         ...(resourcesChanged?{requirements_edit:{...requirements,loras:nextConfiguration.resourceRequirements}}:{}),
-        generation_settings:settings,...(output.trim()?{prompt_edit:{positive:output,negative:draft.negative}}:{})},
+        generation_settings:settings,...(activeOutput.trim()?{prompt_edit:{positive:activeOutput,negative:draft.negative}}:{})},
     })});
   }
   async function editSnapshotLoras() {
@@ -608,14 +793,15 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       if(mounted.current){setCreatingWorkspace(false);setGenerationBusy(false);}
     }
   }
-  async function generate() {
-    if (preparing.current || activeAction.current!==null || pendingRequest.current?.protocol==="intent-v1" || parametersPending || loraPrep.blocked || !readyWorkflow || !output.trim() || !values.valid || !dimensionsValid) return;
+  async function generate(overrideOutput?: string) {
+    const activeOutput = typeof overrideOutput === "string" ? overrideOutput : output;
+    if (preparing.current || activeAction.current!==null || pendingRequest.current?.protocol==="intent-v1" || parametersPending || loraPrep.blocked || !readyWorkflow || !activeOutput.trim() || !values.valid || !dimensionsValid) return;
     preparing.current=true;
     setGenerationBusy(true);
     setError("");
     try {
       if(loraPrep.state!=="idle")await loraPrep.verifyCurrent();
-      const saved=workspace ? await saveConditions(workspace) : undefined;
+      const saved=workspace ? await saveConditions(workspace, configuration, schema, false, activeOutput) : undefined;
       if(!mounted.current)return;
       if(saved && (!saved.draft.compiled?.compiled_token || saved.id!==workspace?.id || saved.draft.model_profile!==MODEL))
         throw new Error("未能确认来源记录的保存版本，请重新打开此记录。");
@@ -623,7 +809,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       const source={
         ...(saved?{submission_kind:"conversational" as const,use_current_prompt:true,workspace_id:saved.id,workspace_revision:saved.revision,
           compiled_token:saved.draft.compiled!.compiled_token,...(snapshot?{workflow_snapshot_run_id:snapshot.run_id}:{})}:{submission_kind:"legacy" as const}),
-        positive_prompt:output,negative_prompt:draft.negative,model_profile:MODEL,project_name:"MOSS",settings:configurationToGenerationPayload(configuration,schema),
+        positive_prompt:activeOutput,negative_prompt:draft.negative,model_profile:MODEL,project_name:"MOSS",settings:configurationToGenerationPayload(configuration,schema),
         ...(!saved && configuration.resourceRequirements.length ? {lora_selection:configuration.resourceRequirements.map(({required:_required,source:_source,...item})=>item)} : {}),
       };
       const clientRequestId=crypto.randomUUID();
@@ -672,21 +858,124 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       <div className="moss-studio">
         <div className="moss-tools">
             <fieldset className="moss-modes"><legend>处理方式</legend>
-              {([["raw","原文直接出图"],["polish","只整理润色"],["expand","创意扩写"]] as const).map(([mode,label])=><label key={mode} className={draft.mode===mode?"is-selected":""}>
-                <input type="radio" name="moss-mode" checked={draft.mode===mode} onChange={()=>edit({mode})}/>{label}
+              {([["raw","原文直接出图"],["polish","只整理润色"],["expand","创意扩写"],["mj_film","MJ 风格扩写"]] as const).map(([mode,label])=><label key={mode} className={draft.mode===mode?"is-selected":""}>
+                <input type="radio" name="moss-mode" checked={draft.mode===mode} onChange={()=>{
+                  edit({mode});
+                  if (mode === "mj_film" && !mjActive && !snapshot) void switchStyle("mj");
+                }}/>{label}
               </label>)}
             </fieldset>
+            {!snapshot && (
+              <fieldset className="moss-modes moss-style-modes" disabled={generationBusy || Boolean(draft.pending) || mjBusy}>
+                <legend>画面风格</legend>
+                <label className={!mjActive ? "is-selected" : ""}>
+                  <input type="radio" name="moss-style" checked={!mjActive} onChange={() => void switchStyle("standard")} />
+                  标准 MOSS
+                </label>
+                <label className={mjActive ? "is-selected" : ""}>
+                  <input type="radio" name="moss-style" checked={mjActive} onChange={() => void switchStyle("mj")} />
+                  {mjBusy ? "正在切换 MJ…" : "MJ 风格"}
+                </label>
+                {mjActive && (
+                  <select
+                    aria-label="MJ 画面口味"
+                    className="moss-style-select"
+                    value={activeMjPreset.id}
+                    onChange={(e) => void switchStyle("mj", e.target.value as MossMjPresetId)}
+                  >
+                    {MOSS_MJ_STYLE_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </fieldset>
+            )}
           <PromptToolsSheet open={toolsOpen} onOpenChange={changeToolsOpen} initialSection={toolsSection} sections={[
+            {id:"mj",label:"MJ 风格",summary:mjActive ? activeMjPreset.shortLabel : "标准",content:<div className="moss-tool-content moss-mj-panel">
+              <h3>MJ 多画风配置（鱼酥三格工作法）</h3>
+              <p className="moss-hint">摄影/梦核类自动挂载对应 LoRA，插画/绘本/海报类自动关闭写实 LoRA、保留 Base+SFT 融合多样性。</p>
+              {mjNotice && <p role="status" className="moss-mj-notice">{mjNotice}</p>}
+              <div className="moss-mj-block">
+                <strong>1. 画面口味（点击一键应用对应 LoRA 与参数）</strong>
+                <div className="moss-mj-preset-grid" role="group" aria-label="MJ 画面口味预设">
+                  {MOSS_MJ_STYLE_PRESETS.map((preset) => {
+                    const selected = mjActive && activeMjPreset.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`moss-mj-preset-card${selected ? " is-selected" : ""}`}
+                        disabled={generationBusy || Boolean(draft.pending) || Boolean(snapshot) || mjBusy}
+                        onClick={() => void switchStyle("mj", preset.id)}
+                      >
+                        <span className="moss-mj-preset-title">{preset.label}</span>
+                        <small className="moss-mj-preset-badge">{preset.loraBadge}</small>
+                        <span className="moss-mj-preset-desc">{preset.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="moss-mj-block">
+                <strong>2. 可选构图与色卡（配合「MJ 风格扩写」使用）</strong>
+                <label>
+                  构图摆放套路
+                  <select aria-label="构图摆放套路" value={draft.mjLayout || ""} onChange={(e) => setDraft((d) => ({ ...d, mjLayout: e.target.value }))}>
+                    {MOSS_LAYOUT_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select>
+                </label>
+                <label>
+                  推荐配色色卡
+                  <select aria-label="推荐配色色卡" value={draft.mjPalette || ""} onChange={(e) => setDraft((d) => ({ ...d, mjPalette: e.target.value }))}>
+                    {MOSS_PALETTE_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                  </select>
+                </label>
+              </div>
+              <div className="moss-mj-block">
+                <strong>3. 工作流与 LoRA 微调</strong>
+                <label>
+                  MOSS 出图工作流
+                  <select aria-label="MOSS 出图工作流" value={workflowId} disabled={generationBusy || Boolean(draft.pending) || Boolean(snapshot)} onChange={(e) => selectMossWorkflow(e.target.value)}>
+                    <option value={MOSS_STANDARD_WORKFLOW}>标准单 SFT（无需插件，轻量快速）</option>
+                    <option value={MOSS_MJ_MERGE_WORKFLOW}>Base+SFT 分层融合（Balanced，多画风推荐{mergeTargetReady ? " · 已就绪" : " · 待挂载"}）</option>
+                  </select>
+                </label>
+                <p className="moss-hint">当前已启用 {mjLoraCount} 项 MJ LoRA（可在「生成参数」中精细调节权重）。</p>
+                <div className="moss-mj-actions">
+                  <button type="button" disabled={generationBusy || Boolean(draft.pending) || Boolean(snapshot) || mjBusy} onClick={() => void applyMjLorasOnly()}>
+                    {mjBusy ? "读取中…" : `同步「${activeMjPreset.shortLabel}」LoRA`}
+                  </button>
+                  {mjLoraCount > 0 && (
+                    <button type="button" disabled={generationBusy || Boolean(draft.pending) || Boolean(snapshot)} onClick={removeMjLorasOnly}>
+                      移除 MJ LoRA
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="moss-mj-block">
+                <strong>4. 「{activeMjPreset.shortLabel}」推荐排除词（可选）</strong>
+                <p className="moss-hint">{activeMjPreset.negativePreset}</p>
+                <div className="moss-mj-actions">
+                  <button type="button" onClick={appendMjNegativePreset}>追加到负向提示词</button>
+                  <button type="button" disabled={generationBusy || Boolean(draft.pending) || Boolean(snapshot) || mjBusy} onClick={() => void switchStyle("standard")}>
+                    还原标准 MOSS
+                  </button>
+                </div>
+              </div>
+            </div>},
             {id:"negative",label:"排除内容",summary:draft.negative.trim()?"已填写":"未填写",content:<div className="moss-tool-content">
               <h3>不希望出现在画面中的内容</h3><p className="moss-hint">负向提示词在正文区直接编辑，修改时保留你已经确认的正向文本。</p>
               <button type="button" onClick={()=>{changeToolsOpen(false);setNegativeOpen(true);}}>在正文区编辑负向提示词</button>
             </div>},
             {id:"parameters",label:"生成参数",summary:`${values.values.width} × ${values.values.height}`,content:<div className="moss-tool-content">
-              <h3>MOSS 生成参数</h3><p className="moss-hint">MOSS 原生单阶段 · MOSS Image SFT INT8</p>
+              <h3>MOSS 生成参数</h3><p className="moss-hint">{workflowId === MOSS_MJ_MERGE_WORKFLOW ? "MOSS Base+SFT 分层融合 · MJ 风格" : "MOSS 原生单阶段 · MOSS Image SFT INT8"}</p>
               {gallerySource && <p className="moss-hint">{gallerySource.mode==="generation"
                 ? "已带入来源图记录的参数。恢复按钮会改回模板默认值。"
                 : "已带入来源图可读取的参数，缺失项使用模型默认值。"}</p>}
-              <GenerationSettingsPanel contextId={snapshot?.run_id || "live"} configuration={configuration} schema={schema} disabled={generationBusy||Boolean(draft.pending)} recipes={snapshot?undefined:target?.generation_recipes} onChange={c=>setDraft(d=>({...d,configuration:c}))}
+              <GenerationSettingsPanel contextId={snapshot?.run_id || "live"} configuration={configuration} schema={schema} disabled={generationBusy||Boolean(draft.pending)} recipes={snapshot?undefined:target?.generation_recipes} defaultRecipeId={target?.default_recipe_id}
+                fieldOptions={target?.parameter_capabilities ? Object.fromEntries(Object.entries(target.parameter_capabilities).filter(([,v])=>v.options?.length).map(([k,v])=>[k,v.options])) : undefined} onChange={c=>setDraft(d=>({...d,configuration:c}))}
                 onPendingChange={setParametersPending} validateApply={values=>Number(values.width)%16===0 && Number(values.height)%16===0 ? undefined : "宽高必须为 16 的倍数。"}
                 loraContent={<LoraResources items={configuration.resourceRequirements} model={MODEL} family="moss" target={target} frozen={Boolean(snapshot)}
                   onEditSnapshot={snapshot && liveTemplate ? ()=>void editSnapshotLoras() : undefined}
@@ -741,25 +1030,61 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
                   {s}
                 </p>
               ))}
-              <button
-                disabled={busy}
-                onClick={() => {
-                  setDraft((d) => ({
-                    ...d,
-                    adopted: true,
-                    suggestionAdopted: true,
-                    output: d.suggestion!.positive,
-                    outputEdited: Boolean(d.suggestion!.manuallyEdited),
-                  }));
-                  changeToolsOpen(false);
-                }}
-              >
-                采用建议
-              </button>
+              <div className="moss-suggestion-actions">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft((d) => ({
+                      ...d,
+                      adopted: true,
+                      suggestionAdopted: true,
+                      output: d.suggestion!.positive,
+                      outputEdited: Boolean(d.suggestion!.manuallyEdited),
+                    }));
+                    changeToolsOpen(false);
+                  }}
+                >
+                  采用建议
+                </button>
+                <button
+                  type="button"
+                  className="moss-suggestion-generate"
+                  disabled={
+                    busy ||
+                    generationBusy ||
+                    parametersPending ||
+                    !remoteEnabled ||
+                    !available ||
+                    !readyWorkflow ||
+                    loraPrep.blocked ||
+                    !draft.suggestion.positive.trim() ||
+                    !values.valid ||
+                    !dimensionsValid ||
+                    draft.pending?.protocol === "intent-v1"
+                  }
+                  title={generationReason}
+                  onClick={() => {
+                    const nextText = draft.suggestion!.positive;
+                    const edited = Boolean(draft.suggestion!.manuallyEdited);
+                    setDraft((d) => ({
+                      ...d,
+                      adopted: true,
+                      suggestionAdopted: true,
+                      output: nextText,
+                      outputEdited: edited,
+                    }));
+                    changeToolsOpen(false);
+                    void generate(nextText);
+                  }}
+                >
+                  采用并立即生成
+                </button>
+              </div>
             </section>
           )}
 
-              {!draft.suggestion&&<p role="status">选择“只整理润色”或“创意扩写”，再点击主区的“获取建议”。中文原文可以直接出图。</p>}
+              {!draft.suggestion&&<p role="status">选择“只整理润色”、“创意扩写”或“MJ 风格扩写”，再点击主区的“获取建议”。中文原文可以直接出图。</p>}
             </div>},
           ]}/>
         </div>
@@ -802,6 +1127,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
         <footer className="moss-dock" aria-label="MOSS 出图操作">
           <div className="moss-dock-status">
             {error&&<p role="alert">{error}</p>}
+            {mjNotice&&<p role="status">{mjNotice}</p>}
             {!available&&<p role="status">当前未配置 MOSS 模型，请先在设置中完成资源配置。</p>}
             <div className="moss-receipts">          {draft.unconfirmed.length > 0 && <section aria-label="上次提交查询" className="moss-hint">
             <p>有提交结果尚未确认；旧任务仍可能完成。你可以继续编辑或换连接生成新任务。</p>
@@ -863,7 +1189,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
               <span role="status" id="moss-generation-reason">{generationReason}</span>
               {parametersPending&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>确认生成参数</button>}
               {(!values.valid||!dimensionsValid)&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>查看无效参数</button>}
-              <button type="button" className="moss-assist" disabled={busy||draft.mode==="raw"||!draft.source.trim()} onClick={()=>void assist()}>{busy?"正在获取建议…":"获取建议"}</button>
+              <button type="button" className={`moss-assist${draft.mode!=="raw"&&!draft.adopted?" is-primary":""}`} disabled={busy||draft.mode==="raw"||!draft.source.trim()} onClick={()=>void assist()}>{busy?"正在获取建议…":"获取建议"}</button>
                         {draft.pending?.protocol === "intent-v1" ? (
             <button
               disabled={generationBusy}
@@ -887,7 +1213,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
                 !values.valid ||
                 !dimensionsValid
               }
-              onClick={generate}
+              onClick={() => void generate()}
             >
               生成图像
             </button>

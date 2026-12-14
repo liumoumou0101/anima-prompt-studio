@@ -220,7 +220,7 @@ def test_prepared_v3_candidate_runs_through_unchanged_v2_remote_coordinator(tmp_
     )
 
     assert result.run.state == GenerationRunState.COMPLETED
-    manifest = json.loads((Path(result.run.output_dir) / "manifest.json").read_text(encoding="utf-8"))
+    manifest = json.loads((tmp_path / ".anima_meta" / f"{result.run.id}.manifest.json").read_text(encoding="utf-8"))
     assert manifest["prompt_job"]["positive_prompt"] == "score_7, maid, @motizou"
     assert manifest["prompt_job"]["integration_metadata"]["schema"] == BRIDGE_SCHEMA
     assert manifest["prompt_job"]["integration_metadata"]["candidate"]["id"] == "candidate_artist"

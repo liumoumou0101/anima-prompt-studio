@@ -582,7 +582,6 @@ it("saves a pasted large seed without rounding", async () => {
   openSection(/^尺寸、采样与 LoRA/);
   fireEvent.change(screen.getByLabelText("种子模式"),{target:{value:"fixed"}});
   fireEvent.change(screen.getByLabelText("Seed"), {target: {value: "8798399215689017476"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   fireEvent.click(screen.getByRole("button", {name: "保存当前版本"}));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].body.draft).toMatchObject({generation_settings: {seed: "8798399215689017476"}});
@@ -603,7 +602,6 @@ it("uses each community model's own recipe after leaving a customized model", as
   openSection(/^尺寸、采样与 LoRA/);
   for (const item of community) {
     fireEvent.change(screen.getByLabelText("CFG"), {target: {value: "7"}});
-    fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
     fireEvent.change(screen.getByLabelText("模型"), {target: {value: item.compatible_model_profiles[0]}});
     expect(screen.getByLabelText("创作工作流")).toHaveValue(item.workflow_profile_id);
     const recipe=item.generation_recipes[0].parameters;
@@ -734,7 +732,6 @@ it("opens older workspaces with absent generation settings without a false unsav
   expect(screen.queryByText("要求尚未保存")).not.toBeInTheDocument();
   openSection(/^尺寸、采样与 LoRA/);
   fireEvent.change(screen.getByLabelText("宽度"), {target: {value: "1024"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   expect(screen.getByRole("button", {name: "保存当前版本"})).toBeEnabled();
 });
 
@@ -801,7 +798,6 @@ it("saves custom sampling parameters without silently changing the selected imag
   openSection(/^尺寸、采样与 LoRA/);
   fireEvent.change(screen.getByLabelText("Sampler"), {target: {value: "er_sde"}});
   fireEvent.change(screen.getByLabelText("CFG"), {target: {value: "5.5"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   fireEvent.click(screen.getByRole("button", {name: "保存当前版本"}));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0].body.draft).toMatchObject({generation_settings: {sampler: "er_sde", cfg: 5.5, preset_id: "stable_baseline", aspect: "portrait",creation_configuration:{baseRecipeId:"stable_baseline",parameterOverrides:{sampler:"er_sde",cfg:5.5}}}});

@@ -49,7 +49,8 @@ function usePictures(run: GenerationRunRecord | undefined, enabled: boolean) {
   return {...(state.runId === runId ? state : emptyState), retry: () => setAttempt(value => value + 1)};
 }
 
-type Value = {key: string | null; text: string; source?: string};
+export type ComparisonValue = {key: string | null; text: string; source?: string};
+type Value = ComparisonValue;
 const unknown: Value = {key: null, text: "未知"};
 function scalar(value: unknown): Value {
   if (typeof value === "number" && Number.isFinite(value)) return {key: String(value), text: String(value)};
@@ -66,7 +67,7 @@ function dimensions(width: unknown, height: unknown): Value {
   if (!valid(width) || !valid(height)) return unknown;
   const text = `${Number(width)} × ${Number(height)}`; return {key: text, text};
 }
-function recorded(sample: Sample, field: "steps" | "cfg" | "sampler" | "scheduler"): Value {
+function recorded(sample: {run: GenerationRunRecord; asset?: GalleryAsset}, field: "steps" | "cfg" | "sampler" | "scheduler"): Value {
   const normalized = (value: unknown): Value => {
     if (field !== "steps" && field !== "cfg") return scalar(value);
     if ((typeof value !== "number" && typeof value !== "string") || String(value).trim() === "") return unknown;
@@ -79,7 +80,7 @@ function recorded(sample: Sample, field: "steps" | "cfg" | "sampler" | "schedule
   const image = normalized(sample.asset?.generation_params?.[field]);
   return image.key !== null ? {...image, source: "图片批次记录"} : unknown;
 }
-function values(sample: Sample): Record<string, Value> {
+export function comparisonValues(sample: {run: GenerationRunRecord; asset?: GalleryAsset}): Record<string, ComparisonValue> {
   return {
     "模型": scalar(sample.run.source?.model_profile || sample.asset?.model_profile),
     "服务器": scalar(sample.run.remote_profile_id), "工作流": scalar(sample.run.workflow_profile_id),
@@ -91,6 +92,7 @@ function values(sample: Sample): Record<string, Value> {
     "采样器": recorded(sample, "sampler"), "调度器": recorded(sample, "scheduler"),
   };
 }
+const values = comparisonValues;
 function pictureName(picture: Picture): string {
   return picture.asset?.name || picture.artifact.path?.split(/[\\/]/).at(-1) || picture.artifact.id;
 }

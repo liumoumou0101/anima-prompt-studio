@@ -763,7 +763,7 @@ def build_generation_queue(
 
     def save_run(repository, run):
         repository.save_generation_run(run)
-        if run.error_code in {"missing_nodes", "invalid_workflow_inputs"}:
+        if run.error_code in {"missing_nodes", "invalid_workflow_inputs", "workflow_rejected"}:
             workflows_manager.invalidate(run.remote_profile_id)
 
     def plan_resolver(prepared, remote_id, workflow_id, resources, frozen, *, refresh=True):

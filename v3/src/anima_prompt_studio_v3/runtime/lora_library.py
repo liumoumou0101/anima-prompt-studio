@@ -38,6 +38,20 @@ def remote_file_name(sha256):
     return f'anima_library/{sha256}.safetensors'
 
 
+def _infer_family_from_path(relative_path: str) -> str:
+    parts = [part.casefold() for part in Path(relative_path).parts[:-1]]
+    if not parts:
+        return 'unknown'
+    top = parts[0]
+    if top == 'anima' or 'anima' in top:
+        return 'anima'
+    if top == 'moss' or 'moss' in top:
+        return 'moss'
+    if top in {'sdxl', 'illustrious'} or 'sdxl' in top or 'illustrious' in top:
+        return 'sdxl'
+    return 'unknown'
+
+
 def file_digest(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -74,7 +88,11 @@ def validate_tensor_file(path):
         if offsets[1] - offsets[0] != math.prod(shape) * width:
             raise ValueError('LoRA 张量形状与实际数据长度不符。')
         intervals.append(tuple(offsets))
-        lora_keys = lora_keys or any(word in key.lower() for word in ('lora_', '.lora', 'lokr_', 'hada_'))
+        lowered = key.lower()
+        lora_keys = lora_keys or any(
+            word in lowered
+            for word in ('lora_', '.lora', 'lora.', 'lokr_', 'hada_', 'loha_', 'oft_', 'boft_', 'diff_b')
+        )
     end = 0
     for start, stop in sorted(intervals):
         if start != end:
@@ -147,19 +165,38 @@ class LoraLibrary:
 
     def _scan(self):
         self.root.mkdir(parents=True, exist_ok=True)
+        existing = self._records()
+        cached_digests: dict[tuple[str, int, int], str] = {}
+        for sha, rec in existing.items():
+            if (
+                rec.get('valid')
+                and rec.get('relative_path')
+                and isinstance(rec.get('size_bytes'), int)
+                and isinstance(rec.get('mtime_ns'), int)
+            ):
+                cached_digests[(rec['relative_path'], rec['size_bytes'], rec['mtime_ns'])] = sha
         assets, errors = {}, []
         for path in sorted(self.root.rglob('*.safetensors')):
             try:
                 relative = path.relative_to(self.root).as_posix()
                 self._safe_path(relative)
                 before = path.stat()
-                validate_tensor_file(path)
-                sha = file_digest(path)
+                cached_sha = cached_digests.get((relative, before.st_size, before.st_mtime_ns))
+                if cached_sha is not None:
+                    sha = cached_sha
+                else:
+                    validate_tensor_file(path)
+                    sha = file_digest(path)
                 after = path.stat()
                 if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
                     raise ValueError('文件仍在复制或被修改，请稍后刷新。')
-                assets.setdefault(sha, {'relative_path': relative, 'size_bytes': after.st_size,
-                                       'suggested_name': path.stem})
+                assets.setdefault(sha, {
+                    'relative_path': relative,
+                    'size_bytes': after.st_size,
+                    'mtime_ns': after.st_mtime_ns,
+                    'suggested_name': path.stem,
+                    'inferred_family': _infer_family_from_path(relative),
+                })
             except (OSError, ValueError, TypeError, struct.error) as exc:
                 errors.append({'path': str(path.relative_to(self.root)), 'error': str(exc)[:400]})
 
@@ -167,9 +204,20 @@ class LoraLibrary:
             for record in records.values():
                 record['present'] = False
             for sha, asset in assets.items():
-                record = records.setdefault(sha, {'id': sha, 'sha256': sha, 'name': asset['suggested_name'],
-                    'family': 'unknown', 'model_profiles': [], 'trigger_words': [], 'weight': 1.0, 'clip_weight': None})
-                record.update({k: v for k, v in asset.items() if k != 'suggested_name'})
+                record = records.setdefault(sha, {
+                    'id': sha,
+                    'sha256': sha,
+                    'name': asset['suggested_name'],
+                    'family': asset['inferred_family'],
+                    'model_profiles': [],
+                    'trigger_words': [],
+                    'weight': 1.0,
+                    'clip_weight': None,
+                })
+                record.update({
+                    k: v for k, v in asset.items()
+                    if k not in {'suggested_name', 'inferred_family'}
+                })
                 record.update(file_name=remote_file_name(sha), present=True, valid=True, error='')
         self._save(merge)
         return {**self.list(), 'errors': errors}
@@ -202,14 +250,22 @@ class LoraLibrary:
             return dict(records[sha256])
         return self._save(change)
 
-    def local_path(self, sha256):
+    def delete(self, sha256):
+        remote_file_name(sha256)
+        def remove(records):
+            if sha256 not in records:
+                raise KeyError(sha256)
+            return dict(records.pop(sha256))
+        return self._save(remove)
+
+    def local_path(self, sha256, *, verify_digest: bool = True):
         record = self.get(sha256)
         if not record['present']:
             return None
         path = self._safe_path(record['relative_path'])
         if not path.is_file():
             return None
-        if file_digest(path) != sha256:
+        if verify_digest and file_digest(path) != sha256:
             raise ValueError('本地 LoRA 文件已改变，请刷新资料库后重试。')
         return path
 
@@ -235,3 +291,8 @@ def validate_library_resources(database, model_profile, resources):
             raise ResourceUnavailable('incompatible_model', '请先在 LoRA 库中确认这个文件的适用模型系列。')
         if record['family'] != family or (record['model_profiles'] and model_profile not in record['model_profiles']):
             raise ResourceUnavailable('incompatible_model', '所选 LoRA 的声明适用模型与当前底模不一致。')
+        if model_profile == 'anima_2_9b_preview_v1' and model_profile not in record['model_profiles']:
+            raise ResourceUnavailable(
+                'incompatible_model',
+                'Anima 2.9B 为 40 层扩展结构，旧版 28 层 Anima LoRA 不兼容；仅当 LoRA 在资料库中明确勾选适用 Anima 2.9B 时才允许加载。',
+            )

@@ -4,7 +4,7 @@
   "family": "anima",
   "variant": "community",
   "positive_prefix": ["best quality", "score_7", "score_9", "very aesthetic", "ultra detailed"],
-  "negative_prompt": ["worst quality", "low quality", "score_1", "score_2", "score_3", "artist name", "shiny skin"],
+  "negative_prompt": ["worst quality", "low quality", "score_1", "score_2", "score_3", "shiny skin"],
   "negative_prompt_mode": "enabled",
   "tag_separator": ", ",
   "renderer_version": "anima-renderer-v1"

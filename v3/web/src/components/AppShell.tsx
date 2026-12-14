@@ -1,12 +1,13 @@
 import {NavLink, Outlet, useLocation} from "react-router-dom";
 import {useState} from "react";
-import {BookBookmark, Bookmarks, ChatCircleDots, GearSix, Hash, Images, ImageSquare, PaintBrush, TextAlignLeft, FlowArrow, DotsThree, CaretDown, Leaf} from "@phosphor-icons/react";
+import {BookBookmark, Bookmarks, BookOpenText, ChatCircleDots, GearSix, Hash, Images, ImageSquare, PaintBrush, TextAlignLeft, FlowArrow, DotsThree, CaretDown, Leaf} from "@phosphor-icons/react";
 import type {BootstrapResponse} from "../lib/types";
 import {AppearanceControls} from "./AppearanceControls";
 
 const primaryNav = [
   {to: "/moss", icon: Leaf, label: "MOSS 工作台", title: "MOSS 工作台 · 结构化分块提示词创作"},
   {to: "/workbench", icon: ChatCircleDots, label: "工作台", title: "工作台 · Anima 对话式提示词与生图"},
+  {to: "/novel", icon: BookOpenText, label: "小说拆景", title: "小说拆景 · 从长篇小说提取高光场景并转提示词"},
   {to: "/references", icon: BookBookmark, label: "参考案例", title: "参考案例"},
   {to: "/artists", icon: PaintBrush, label: "画师", title: "画师"},
   {to: "/loras", icon: Bookmarks, label: "LoRA 库", title: "LoRA 库 · 管理本地模型资源"},

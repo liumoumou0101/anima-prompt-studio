@@ -703,6 +703,8 @@ export interface GalleryProcessingConfiguration {
   regenReason?: string;
   regenWorkflowName?: string;
   regenMaxCount?: number;
+  refineAvailable?: boolean;
+  refineDefaultDenoise?: number;
   activeCount?: number;
   queuedCount?: number;
   failedCount?: number;

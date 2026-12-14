@@ -2,10 +2,10 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../lib/api";
 import type {DirectPromptPreview} from "../lib/types";
 
-export interface PromptTranslationPreviewProps {positive:string;negative:string;model:string;disabled?:boolean}
+export interface PromptTranslationPreviewProps {positive:string;negative:string;model:string;disabled?:boolean;embedded?:boolean}
 
 /** Local dictionary/translation preview never changes editor content or submits generation. */
-export function PromptTranslationPreview({positive,negative,model,disabled=false}:PromptTranslationPreviewProps){
+export function PromptTranslationPreview({positive,negative,model,disabled=false,embedded=false}:PromptTranslationPreviewProps){
  const [preview,setPreview]=useState<DirectPromptPreview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
  const controller=useRef<AbortController|null>(null),epoch=useRef(0),input=useRef("");
  const fingerprint=JSON.stringify([positive,negative,model]);input.current=fingerprint;
@@ -25,7 +25,7 @@ export function PromptTranslationPreview({positive,negative,model,disabled=false
    }catch(caught){if(current())setError((caught as Error).message);}
    finally{if(current())setBusy(false);if(controller.current===active)controller.current=null;}
  }
- return <details className="prompt-translation-preview"><summary>中英标签对照</summary>
+ const content=<>
    <p>按逗号整词匹配，查看本地词典与中文回译。</p>
    <button type="button" disabled={disabled||busy||!positive.trim()} onClick={()=>void translate()}>{busy?"正在读取中文对照…":"查看中文对照"}</button>
    {error&&<p role="alert">{error}</p>}
@@ -36,6 +36,9 @@ export function PromptTranslationPreview({positive,negative,model,disabled=false
      <TokenTable title="正向" tokens={preview.positive_tokens}/>
      {preview.negative_tokens.length>0&&<TokenTable title="反向" tokens={preview.negative_tokens}/>}
    </section>}
+ </>;
+ return <details open={embedded || undefined} className={`prompt-translation-preview${embedded ? " is-embedded" : ""}`}><summary>中英标签对照</summary>
+   {content}
  </details>;
 }
 

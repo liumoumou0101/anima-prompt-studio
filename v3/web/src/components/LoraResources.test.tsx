@@ -106,7 +106,7 @@ it.each(["same-tab","other-tab"])("discards an older job after %s settings repla
   expect(screen.queryByText(/当前环境已就绪|当前环境可用/)).toBeNull();
   expect(attempts).toBe(2);
 });
-it("rechecks the signature on focus and before submit, preparing only when the instance changed",async()=>{
+it("throttles rapid focus checks and still rechecks signature before submit",async()=>{
   let signature="original", checks=0, attempts=0;
   vi.spyOn(globalThis,"fetch").mockImplementation(async input=>{
     const url=String(input);
@@ -118,10 +118,34 @@ it("rechecks the signature on focus and before submit, preparing only when the i
   fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
   fireEvent.click(await screen.findByRole("button",{name:"添加 墨线"}));
   await screen.findByText(/当前环境已就绪/);
+  // Immediate focus right after sync completes should be throttled (no redundant /identity storm).
   fireEvent(window,new Event("focus"));
-  await waitFor(()=>expect(checks).toBe(1));
+  expect(checks).toBe(0);
   expect(attempts).toBe(1);
+  // Explicit pre-submit verifyCurrent always checks live signature and triggers re-sync on mismatch.
   signature="replacement";
   fireEvent.click(screen.getByRole("button",{name:"生成前复核"}));
+  await waitFor(()=>expect(checks).toBe(1));
   await waitFor(()=>expect(attempts).toBe(2));
+});
+
+it("keeps copied user workflows with lora_extension_supported ordered and isolates unscoped LoRAs on Anima 2.9B",async()=>{
+  const scoped29 = {...asset, id: other, sha256: other, name: "2.9B 专用", model_profiles: ["anima_2_9b_preview_v1"]};
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({root_path:"loras",items:[asset, scoped29]}));
+  const userTarget = {
+    remote_profile_id: "r1",
+    remote_display_name: "Local",
+    workflow_profile_id: "user:copy-1",
+    workflow_display_name: "副本",
+    workflow_origin: "user",
+    lora_extension_supported: true,
+    lora_slot_order: [],
+    compatible_model_profiles: ["anima_2_9b_preview_v1"],
+  };
+  render(<MemoryRouter><LoraResources items={[manual]} onChange={vi.fn()} model="anima_2_9b_preview_v1" family="anima" preparation={idlePreparation} target={userTarget as never}/></MemoryRouter>);
+  expect(screen.queryByText(/此工作流使用固定插槽/)).toBeNull();
+  expect(screen.getByRole("button",{name:"上移 old.safetensors"})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  expect(await screen.findByRole("button",{name:"添加 2.9B 专用"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"添加 墨线"})).toBeNull();
 });

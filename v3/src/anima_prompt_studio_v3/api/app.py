@@ -453,6 +453,15 @@ def create_api_runtime(
         register_artist_preset_routes(app, workspace_db, require_session)
         from .identities import register_identity_routes
         register_identity_routes(app, reference_db, workspace_db, require_session)
+        from .novel_routes import register_novel_routes
+        register_novel_routes(
+            app,
+            workspace_db,
+            require_session,
+            generation_bridge=generation_bridge,
+            generation_settings_cls=GenerationSettings,
+            direct_submit_request_cls=DirectPromptSubmitRequest,
+        )
 
     def require_workspace_store() -> WorkspaceStore:
         store = app.state.workspace_store
@@ -2082,8 +2091,12 @@ def create_api_runtime(
         if service is None:
             raise ApiError(503, "gallery_not_configured", "画廊尚未连接 V2 图片目录。")
         try:
-            result = service.submit_process(payload.paths, payload.operation, payload.count,
-                                            **({"idempotency_key": idempotency_key} if payload.operation == "regenerate" else {}))
+            extra_kwargs: dict[str, object] = {}
+            if payload.operation == "regenerate":
+                extra_kwargs["idempotency_key"] = idempotency_key
+            elif payload.operation == "upscale_refine":
+                extra_kwargs["denoise"] = payload.denoise
+            result = service.submit_process(payload.paths, payload.operation, payload.count, **extra_kwargs)
         except GalleryUpscaleError as exc:
             raise ApiError(422, "gallery_process_unavailable", str(exc)) from exc
         if not result["jobs"] and result["failed"]:
@@ -2111,8 +2124,28 @@ def create_api_runtime(
             raise ApiError(502, "llm_generation_failed", "LLM 请求超时，草稿未修改。",
                            details={"reason": "llm_timeout"}, retryable=True) from None
         except CompletionError as exc:
-            message = ("上游实际模型不支持关闭思考，请更换文字模型；草稿未修改。"
-                       if exc.reason == "thinking_disable_unsupported" else "LLM 请求失败，草稿未修改。")
+            if exc.reason == "thinking_disable_unsupported":
+                message = "上游实际模型不支持关闭思考，请更换文字模型；草稿未修改。"
+            elif exc.upstream_status == 401:
+                message = "LLM 鉴权失败（HTTP 401）：API Key 未填写、无效或已过期，请在模型设置中检查并重新填写 Key；草稿未修改。"
+            elif exc.upstream_status == 403:
+                message = "LLM 访问被拒绝（HTTP 403）：当前 Key 或套餐无权使用该模型，请检查权限或更换模型；草稿未修改。"
+            elif exc.upstream_status == 404:
+                message = "LLM 接口或模型不存在（HTTP 404）：请检查 API 地址与模型 ID；草稿未修改。"
+            elif exc.upstream_status == 429:
+                message = "LLM 请求触发限流或额度不足（HTTP 429），请稍后重试或切换模型；草稿未修改。"
+            elif exc.upstream_status == 400:
+                message = "LLM 请求参数被上游拒绝（HTTP 400），请检查模型名称与深度思考开关；草稿未修改。"
+            elif exc.upstream_status is not None and exc.upstream_status >= 500:
+                message = f"上游模型服务暂时异常（HTTP {exc.upstream_status}），请稍后重试或切换模型；草稿未修改。"
+            elif exc.reason == "transport_error":
+                message = "LLM 网络连接失败，请检查网络或代理设置；草稿未修改。"
+            elif exc.reason == "empty_response":
+                message = "LLM 返回内容为空，请重试或切换模型；草稿未修改。"
+            elif exc.reason == "incomplete_response":
+                message = "LLM 返回被截断或未完成，请重试或切换模型；草稿未修改。"
+            else:
+                message = "LLM 请求失败，草稿未修改。"
             raise ApiError(502, "llm_generation_failed", message,
                            details=exc.safe_details, retryable=exc.upstream_status not in {400, 401, 403, 404, 422}) from None
 

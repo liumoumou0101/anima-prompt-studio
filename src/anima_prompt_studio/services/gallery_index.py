@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from anima_prompt_studio.repositories import SQLiteRepository
-from anima_prompt_studio.services.gallery_assets import IMAGE_SUFFIXES, is_in_gallery_trash
+from anima_prompt_studio.services.gallery_assets import (
+    IMAGE_SUFFIXES,
+    META_DIR_NAME,
+    is_in_gallery_meta,
+    is_in_gallery_trash,
+)
 
 
 @dataclass
@@ -47,8 +52,19 @@ def load_gallery_batches(
     root = output_root.expanduser()
     if root.is_dir():
         try:
+            manifest_candidates: list[Path] = []
+            meta_dir = root / META_DIR_NAME
+            if meta_dir.is_dir():
+                manifest_candidates.extend(
+                    path for path in meta_dir.glob("*.manifest.json") if path.is_file()
+                )
+            manifest_candidates.extend(
+                path
+                for path in root.rglob("manifest.json")
+                if not is_in_gallery_trash(path, root) and not is_in_gallery_meta(path, root)
+            )
             manifests = sorted(
-                (path for path in root.rglob("manifest.json") if not is_in_gallery_trash(path, root)),
+                manifest_candidates,
                 key=lambda path: path.stat().st_mtime,
                 reverse=True,
             )[:limit]
@@ -70,7 +86,7 @@ def load_gallery_batches(
             for index, path in enumerate(candidates):
                 if index >= 3000:
                     break
-                if is_in_gallery_trash(path, root):
+                if is_in_gallery_trash(path, root) or is_in_gallery_meta(path, root):
                     continue
                 if not path.is_file() or str(path.resolve()).casefold() in tracked:
                     continue
@@ -156,8 +172,9 @@ def _batch_from_manifest(manifest_path: Path, output_root: Path) -> GalleryBatch
             if not path.is_absolute():
                 path = manifest_path.parent / path
             raw_paths.append(path)
+        is_meta_manifest = is_in_gallery_meta(manifest_path, output_root) or manifest_path.name != "manifest.json"
         paths = _existing_image_paths(raw_paths)
-        if not paths:
+        if not paths and not is_meta_manifest:
             paths = _existing_image_paths(manifest_path.parent.iterdir())
         if not paths:
             return None
@@ -167,14 +184,20 @@ def _batch_from_manifest(manifest_path: Path, output_root: Path) -> GalleryBatch
             job if isinstance(job, dict) else {},
             request_json.get("render_metadata") if isinstance(request_json, dict) else None,
         )
-        try:
-            relative = manifest_path.parent.relative_to(output_root)
-            project_name = relative.parts[0] if relative.parts else "未命名项目"
-        except ValueError:
+        if is_meta_manifest:
             project_name = "未命名项目"
+            raw_output_dir = run.get("output_dir") if isinstance(run, dict) else None
+            output_dir = Path(str(raw_output_dir)) if raw_output_dir else paths[0].parent
+        else:
+            output_dir = manifest_path.parent
+            try:
+                relative = manifest_path.parent.relative_to(output_root)
+                project_name = relative.parts[0] if relative.parts else "未命名项目"
+            except ValueError:
+                project_name = "未命名项目"
         return GalleryBatch(
             run_id=run_id,
-            output_dir=manifest_path.parent,
+            output_dir=output_dir,
             created_at=created_at,
             project_name=str(job.get("project_name") or project_name),
             model_profile_id=str(job.get("model_profile") or job.get("model_profile_id") or ""),

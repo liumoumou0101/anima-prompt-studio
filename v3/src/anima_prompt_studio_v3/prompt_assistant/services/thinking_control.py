@@ -135,8 +135,8 @@ def opencode_go_base(base_url: str) -> str | None:
 # capabilities do not predict proxy routing (e.g. Go GLM 5.1/5.2 -> 5.3).
 # Do not generalize these routes/fields to other hosts or newly named models.
 GO_COMBINED_THINKING = {
-    "minimax-m3", "mimo-v2.5", "mimo-v2.5-pro", "deepseek-v4-pro",
-    "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash-vision-exp",
+    "minimax-m3", "mimo-v2.5", "mimo-v2.5-pro", "mimo-v2.6-flash", "mimo-v2.6-pro",
+    "deepseek-v4-pro", "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash-vision-exp",
 }
 GO_QWEN_THINKING = {"qwen3.7-max", "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3.6-plus"}
 GO_REQUIRED_THINKING = {

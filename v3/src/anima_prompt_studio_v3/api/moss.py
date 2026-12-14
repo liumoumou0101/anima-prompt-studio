@@ -11,11 +11,75 @@ from ..core import rewrite_review
 from ..core.moss_constraints import constraint_sentences, language_issue, preserve_constraints, source_language_contract
 
 
+StylePresetId = Literal[
+    "mj_film",
+    "mj_dream",
+    "mj_watercolor",
+    "mj_storybook",
+    "mj_poster",
+    "mj_editorial",
+]
+
+STYLE_PRESET_RULES: dict[str, str] = {
+    "mj_film": (
+        "目标风格【电影胶片】：按真实电影摄影与旧相纸成像机制扩写——补充机位景别与构图纵深、"
+        "明确主光来源与青灰/暖黄阴影冷暖对比、真实织物与皮肤肌理、细微自然的 35mm 胶片颗粒与柔和边缘高光；"
+        "允许自然融入触发词 vifilm 或不强行堆砌英文标签。不要过度锐化或塑料磨皮。"
+    ),
+    "mj_dream": (
+        "目标风格【梦核幻想】：按清晨薄雾与超现实氛围情绪扩写——远景对比减弱、空气薄雾与柔和光晕渗透、"
+        "近景轮廓清晰且带复古梦幻色彩层次，强调诗意空间感与光影情绪，不必强行追求硬核纪实写实。"
+    ),
+    "mj_watercolor": (
+        "目标风格【素纸淡彩 · 插画】：按透明水彩与细纸纹手绘媒介扩写——明确纸白透出颜料、"
+        "半透明薄洗叠色、边缘轻微湿痕、有笔压变化的灰褐轻线条以及大面积呼吸留白。"
+        "严禁混入相机镜头焦距、照片级皮肤毛孔、镜面高光或 3D 渲染描述；景深改用水彩淡洗虚化表达。"
+    ),
+    "mj_storybook": (
+        "目标风格【清线绘本 · 彩铅】：按清线绘本与彩铅手绘媒介扩写——清楚但略带手工温度的轮廓线、"
+        "短小方向性彩铅笔触交叠成色、透出纸粒质感、克制的有限色阶与故事感留白。"
+        "严禁混入照片写实皮肤、单反散景光斑或 3D 塑料光泽。"
+    ),
+    "mj_poster": (
+        "目标风格【两色刊印 · 复古海报】：按复古版印与平面海报媒介扩写——明确有限印色（两到三种主油墨）、"
+        "可见纸张纤维与稀疏网点/轻微套印质感、强轮廓图形节奏以及干净的标题留白区。"
+        "严禁混入照片级精细渐变柔光或写实镜面反射。"
+    ),
+    "mj_editorial": (
+        "目标风格【静物商业 · 木桌午后】：按安静自然的编辑部摄影扩写——单向柔和暖日光、"
+        "明确木纹/陶瓷/亚麻/玻璃等真实材质反光与柔和接触阴影、克制留白与清晰主体轮廓，不加廉价霓虹泛光。"
+    ),
+}
+
+LAYOUT_PRESET_RULES: dict[str, str] = {
+    "edge_subject": "构图参考【靠边主角】：主体偏向画面一侧，另一侧保留连续干净的呼吸或文案留白区。",
+    "small_breath": "构图参考【小主体大呼吸】：主体小而清晰，用大面积环境与留白烘托情绪和空间感。",
+    "top_still_bottom_move": "构图参考【上静下动】：画面上部保持稳定简洁的背景结构，下部安排人物或物件动作。",
+    "foreground_frame": "构图参考【前景遮挡引导】：前景边缘带少量自然遮挡物，将视线引向中景主角。",
+    "trio_group": "构图参考【三物成组】：以高低错落的三组元素形成稳定层次与视线节奏。",
+    "bottom_caption": "构图参考【下缘题签】：主视觉集中在画面上方约三分之二，底部留整洁简洁的视觉收口区域。",
+}
+
+PALETTE_PRESET_RULES: dict[str, str] = {
+    "faded_poster": "色彩参考【晒褪海报】：深蓝灰暗部、温润米白大面浅色，点缀少量陶土砖红。",
+    "frost_morning": "色彩参考【霜白清晨】：清冷灰蓝暗部、霜白浅底，点缀少量低饱和藕粉。",
+    "night_platform": "色彩参考【夜幕站台】：深邃夜蓝暗部、微冷青灰中调，点缀局部暖琥珀灯光。",
+    "bean_kitchen": "色彩参考【豆绿厨房】：沉稳豆绿暗部、温润米杏浅色，点缀少量暖姜黄。",
+    "mist_rose_navy": "色彩参考【雾粉夜蓝】：灰调夜蓝暗部、柔雾浅粉亮面，点缀少量低饱和玫瑰红。",
+    "brick_afternoon": "色彩参考【红砖午后】：复古红砖深色、暖奶白浅底，点缀少量灰绿平衡。",
+    "old_green_glass": "色彩参考【旧绿玻璃】：复古墨绿暗部、灰白透光亮区，点缀少量旧黄铜棕。",
+    "faded_cedar": "色彩参考【褪色橙木】：深胡桃木暗部、柔米纸色亮面，点缀少量暖陶橙。",
+}
+
+
 class MossPromptAssistRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_text: str = Field(min_length=1, max_length=10000)
     negative_prompt: str = Field(default="", max_length=10000)
-    mode: Literal["polish", "expand"]
+    mode: Literal["polish", "expand", "mj_film"]
+    style_preset: StylePresetId | None = None
+    layout_preset: str | None = Field(default=None, max_length=64)
+    palette_preset: str | None = Field(default=None, max_length=64)
 
     @field_validator("source_text")
     @classmethod
@@ -72,13 +136,36 @@ negative 必须与输入 negative_prompt 完全一致，包括空白。
 
 async def assist_prompt(payload: MossPromptAssistRequest) -> dict:
     from ..prompt_assistant.services.llm import LLMService
-    rule = ("polish：只整理润色表达与顺序，不增加任何可见内容。未指定的信息继续不指定，"
+    if payload.mode == "polish":
+        rule = (
+            "polish：只整理润色表达与顺序，不增加任何可见内容。未指定的信息继续不指定，"
             "不能把宽泛描述擅自具体化，例如裤子不能补成长裤、服装不能补材质或版型，"
-            "也不能因常见搭配而猜测发长、袖长、表情或受光。" if payload.mode == "polish" else
+            "也不能因常见搭配而猜测发长、袖长、表情或受光。"
+        )
+    elif payload.mode == "mj_film":
+        style_key = payload.style_preset or "mj_film"
+        style_guide = STYLE_PRESET_RULES.get(style_key, STYLE_PRESET_RULES["mj_film"])
+        extras = []
+        if payload.layout_preset and payload.layout_preset in LAYOUT_PRESET_RULES:
+            extras.append(LAYOUT_PRESET_RULES[payload.layout_preset])
+        if payload.palette_preset and payload.palette_preset in PALETTE_PRESET_RULES:
+            extras.append(PALETTE_PRESET_RULES[payload.palette_preset])
+        extra_text = (" " + " ".join(extras)) if extras else ""
+        rule = (
+            "mj_film：用户选择此模式已授权在不改变原文明确主体、数量、服饰、动作、空间关系和画面文字的前提下，"
+            "按「取证—落位—成像」工作法，在未指定维度补充具体可执行的画风、光影、材质与构图细节，每一项新增写入 changes。"
+            f"{style_guide}{extra_text}"
+            " 若原文已明确规定光色、媒介或构图，以原文为先，不强行覆盖。"
+            " 严禁使用“大师级、8K、究极细节、电影级画质、神作”等空洞质量词，也不得把配方编号或色值代码写进提示词，"
+            "不得擅自新增未允许的人物或道具。"
+        )
+    else:
+        rule = (
             "expand：用户选择此模式已授权在未指定维度补充适量兼容的画面细节，每一项新增写入 changes；"
             "可以发展现有主体的兼容表情、视线、受光或空间关系，不必再让用户另行授权。"
             "不得改变明确内容或新增主体、未经允许的道具。不要把不新增人物/道具误解成禁止所有画面细化，"
-            "也不要仅调换顺序就声称完成创意扩写。仅当全部相关维度确实被原文封闭时才不新增，并说明具体限制。")
+            "也不要仅调换顺序就声称完成创意扩写。仅当全部相关维度确实被原文封闭时才不新增，并说明具体限制。"
+        )
     language_contract = source_language_contract(payload.source_text)
     messages = [{"role": "system", "content": SYSTEM + rule + "\n" + language_contract["positive_instruction"]
                  + "\n原语言提示仅约束positive；changes和warnings可用中文说明，不必强制与positive同语。"},

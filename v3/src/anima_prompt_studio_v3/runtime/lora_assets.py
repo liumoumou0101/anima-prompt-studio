@@ -115,9 +115,11 @@ class LoraAssetClient:
                 chunks.append(chunk)
             value = self._validate_status(json.loads(b''.join(chunks)), sha256)
             # The URL may have started forwarding to another runtime while a
-            # long upload was in progress. Never publish its old ready result.
-            if not read_runtime_identity(client, client._runtime_profile):
-                raise ComfyAPIError('无法确认当前运行时，请更新网关并重新导入连接。', code='runtime_identity_unavailable')
+            # long upload was in progress. Verify live identity on status,
+            # restore, or final completed upload (skip redundant intermediate chunk checks).
+            if method != 'put' or value['installed']:
+                if not read_runtime_identity(client, client._runtime_profile):
+                    raise ComfyAPIError('无法确认当前运行时，请更新网关并重新导入连接。', code='runtime_identity_unavailable')
             self._guard(remote_id, signature)
             return value
         except ComfyAPIError:

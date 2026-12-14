@@ -2,7 +2,7 @@
 from .profiles import ModelProfileRegistry, ModelVariant
 
 
-PROMPT_GUIDANCE_VERSION = "anima-scene-guidance/3"
+PROMPT_GUIDANCE_VERSION = "anima-director/4"
 # Official card checked 2026-09-26. Variant advice is not inferred from filenames.
 PROMPT_GUIDANCE_SOURCE = (
     "https://huggingface.co/circlestone-labs/Anima/blob/"

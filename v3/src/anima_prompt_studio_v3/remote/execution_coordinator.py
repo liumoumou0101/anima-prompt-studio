@@ -150,9 +150,15 @@ class RemoteExecutionCoordinator:
                 client = client_for_connection(tunnel, self.client_factory, identity_database=self.identity_database)
                 verify_run_runtime_identity(client, remote_profile, run)
                 self._active_client = client
-                self._update(run, GenerationRunState.CONNECTING, "正在检查 ComfyUI 环境", 0.09)
-                with self._timed(timing, "environment"):
-                    client.validate_environment()
+                cached_info = None if resume else self._cached_object_info(remote_profile)
+                if cached_info is not None:
+                    client._object_info_cache = cached_info
+                    client._preflight_cached = True
+                    timing["environment_ms"] = 0.0
+                else:
+                    self._update(run, GenerationRunState.CONNECTING, "正在检查 ComfyUI 环境", 0.09)
+                    with self._timed(timing, "environment"):
+                        client.validate_environment()
 
                 if not resume:
                     self._update(run, GenerationRunState.PREPARING, "正在准备 ComfyUI 工作流", 0.12)
@@ -222,18 +228,39 @@ class RemoteExecutionCoordinator:
                         f"{len(remote_artifacts)} 张；任务不会被误标为完整成功。",
                         code="incomplete_batch",
                     )
-                self._update(run, GenerationRunState.DOWNLOADING, "正在下载生成结果", 0.82)
-                for index, remote_artifact in enumerate(remote_artifacts, 1):
-                    content, mime_type = client.download_artifact(remote_artifact)
-                    artifacts.append(
-                        self.organizer.save_artifact(job, run, remote_artifact, content, index, mime_type)
-                    )
+                if len(remote_artifacts) > 1 and hasattr(client, "download_artifacts"):
                     self._update(
                         run,
                         GenerationRunState.DOWNLOADING,
-                        f"正在下载生成结果 {index}/{len(remote_artifacts)}",
-                        0.82 + 0.16 * index / len(remote_artifacts),
+                        f"正在并发下载 {len(remote_artifacts)} 张生成结果",
+                        0.82,
                     )
+                    downloaded = client.download_artifacts(remote_artifacts, max_workers=3)
+                    for index, (remote_artifact, (content, mime_type)) in enumerate(
+                        zip(remote_artifacts, downloaded), 1
+                    ):
+                        artifacts.append(
+                            self.organizer.save_artifact(job, run, remote_artifact, content, index, mime_type)
+                        )
+                        self._update(
+                            run,
+                            GenerationRunState.DOWNLOADING,
+                            f"正在保存生成结果 {index}/{len(remote_artifacts)}",
+                            0.82 + 0.16 * index / len(remote_artifacts),
+                        )
+                else:
+                    self._update(run, GenerationRunState.DOWNLOADING, "正在下载生成结果", 0.82)
+                    for index, remote_artifact in enumerate(remote_artifacts, 1):
+                        content, mime_type = client.download_artifact(remote_artifact)
+                        artifacts.append(
+                            self.organizer.save_artifact(job, run, remote_artifact, content, index, mime_type)
+                        )
+                        self._update(
+                            run,
+                            GenerationRunState.DOWNLOADING,
+                            f"正在下载生成结果 {index}/{len(remote_artifacts)}",
+                            0.82 + 0.16 * index / len(remote_artifacts),
+                        )
                 run.update_state(GenerationRunState.COMPLETED, f"已下载 {len(artifacts)} 个文件", 1.0)
                 self.organizer.write_sidecars(job, run, artifacts)
                 if self.on_update:
@@ -261,6 +288,36 @@ class RemoteExecutionCoordinator:
             preparation_scope.close()
             self._active_client = None
             self._active_prompt_id = ""
+
+    def _cached_object_info(self, remote_profile: RemoteProfile) -> dict | None:
+        """Reuse fresh workflow capability cache to skip redundant preflight round-trips."""
+        if self.identity_database is None:
+            return None
+        try:
+            from anima_prompt_studio_v3.storage.runtime_repository import SQLiteRepository
+            from anima_prompt_studio_v3.runtime.workflow_catalog import fingerprint
+
+            repo = SQLiteRepository(self.identity_database)
+            try:
+                snapshot = repo.get_setting(f"workflow_capabilities:{remote_profile.id}", {})
+                epoch = repo.get_setting(f"environment_epoch:{remote_profile.id}", 0)
+            finally:
+                repo.close()
+            if not isinstance(snapshot, dict) or snapshot.get("error"):
+                return None
+            if snapshot.get("fingerprint") != fingerprint(remote_profile):
+                return None
+            if snapshot.get("environment_epoch") != epoch:
+                return None
+            checked_at = snapshot.get("checked_at", 0)
+            if not isinstance(checked_at, (int, float)) or not (0 <= time.time() - checked_at <= 900):
+                return None
+            object_info = snapshot.get("object_info")
+            if isinstance(object_info, dict) and object_info:
+                return object_info
+        except Exception:
+            return None
+        return None
 
     @staticmethod
     @contextmanager

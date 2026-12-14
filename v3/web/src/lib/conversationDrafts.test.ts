@@ -27,22 +27,36 @@ function environment(localStorage = new MemoryStorage(), sessionStorage = new Me
 }
 
 describe("conversation draft persistence", () => {
-  it("persists the draft, shortcut cursor and outbox together and preserves a corrupt journal",()=>{
-    const storage=environment(),before=draft(),after={...before,positive:"green coat"};
-    const journal=appendOperation(createJournal("workspace_test","tab-a"),operationBetween(before,after,"manual","edit",0)!);
-    expect(saveConversationDraft("workspace_test",after,before,storage,journal).ok).toBe(true);
-    expect(readConversationDraft("workspace_test",storage)?.editorJournal).toEqual(journal);
-    expect(readConversationDraft("workspace_test",storage)?.savedAt).toBe(123);
-    const key=conversationDraftKey("workspace_test","tab-a"),corrupted=JSON.parse(storage.localStorage.getItem(key)!);corrupted.editorJournal.cursor=999;
-    const raw=JSON.stringify(corrupted);storage.localStorage.setItem(key,raw);
-    const result=readConversationDraft("workspace_test",storage);expect(result?.invalidRaw).toBe(raw);expect(storage.localStorage.getItem(result!.invalidBackupKey!)).toBe(raw);
+  it("persists the draft, shortcut cursor and outbox together and discards a corrupt journal cleanly", () => {
+    const storage = environment(), before = draft(), after = {...before, positive: "green coat"};
+    const journal = appendOperation(createJournal("workspace_test", "tab-a"), operationBetween(before, after, "manual", "edit", 0)!);
+    expect(saveConversationDraft("workspace_test", after, before, storage, journal).ok).toBe(true);
+    expect(readConversationDraft("workspace_test", storage)?.editorJournal).toEqual(journal);
+    expect(readConversationDraft("workspace_test", storage)?.savedAt).toBe(123);
+    const key = conversationDraftKey("workspace_test", "tab-a"), corrupted = JSON.parse(storage.localStorage.getItem(key)!);
+    corrupted.editorJournal.cursor = 999;
+    storage.localStorage.setItem(key, JSON.stringify(corrupted));
+    expect(readConversationDraft("workspace_test", storage)).toBeNull();
+    expect(storage.localStorage.getItem(key)).toBeNull();
   });
+
   it("stores a versioned local/base envelope under a tab-scoped key", () => {
     const storage = environment();
     const base = draft(); const local = structuredClone(base); local.delta = "未发送";
     expect(saveConversationDraft("workspace_test", local, base, storage)).toEqual({ok: true, warning: ""});
     expect(storage.localStorage.getItem(conversationDraftKey("workspace_test", "tab-a"))).toContain('"version":1');
-    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base,savedAt:123, warning: ""});
+    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base, savedAt: 123, warning: ""});
+  });
+
+  it.each(["creative", "faithful", "precise_edit", "expand"] as const)("round trips mode %s without treating it as incompatible", mode => {
+    const storage = environment();
+    const local = {...draft(), mode};
+    expect(saveConversationDraft("workspace_test", local, structuredClone(local), storage)).toEqual({ok: true, warning: ""});
+    expect(readConversationDraft("workspace_test", storage)?.local).toEqual(local);
+    // Repeated saves must not generate invalid backup keys.
+    expect(saveConversationDraft("workspace_test", {...local, delta: "edit 2"}, structuredClone(local), storage).ok).toBe(true);
+    const keys = [...(storage.localStorage as MemoryStorage).values.keys()];
+    expect(keys.some(k => k.startsWith("anima-conversation-draft-invalid:"))).toBe(false);
   });
 
   it("accepts nullable scene defaults and empty identity arrays emitted by the API", () => {
@@ -55,7 +69,7 @@ describe("conversation draft persistence", () => {
     local.requirements.layers.lighting.mood = null;
     local.requirements.layers.composition.design = null;
     expect(saveConversationDraft("workspace_test", local, structuredClone(local), storage).ok).toBe(true);
-    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base: local,savedAt:123, warning: ""});
+    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base: local, savedAt: 123, warning: ""});
   });
 
   it("round trips frozen presets and exact managed spans in durable drafts", () => {
@@ -71,14 +85,12 @@ describe("conversation draft persistence", () => {
     {artist_preset: {positive: []}},
     {artistPresetPlacement: {positive: {start: -1, end: 100, prefix: ""}}},
     {artistPresetCustomized: []},
-  ])("preserves corrupt artist metadata as a recovery backup: %s", damaged => {
+  ])("discards corrupt artist metadata cleanly without blocking: %s", damaged => {
     const storage = environment(), local = draft();
     if ("artist_preset" in damaged) Object.assign(local.requirements.layers.style, damaged);
     else Object.assign(local, damaged);
     saveConversationDraft("workspace_test", local, draft(), storage);
-    const recovered = readConversationDraft("workspace_test", storage);
-    expect(recovered?.local).toBeNull();
-    expect(recovered?.invalidRaw).toContain("artist");
+    expect(readConversationDraft("workspace_test", storage)).toBeNull();
   });
 
   it.each([
@@ -96,27 +108,39 @@ describe("conversation draft persistence", () => {
     saveConversationDraft("workspace_test", local, draft(), storage);
     const recovered = readConversationDraft("workspace_test", storage);
     if (accepted) expect(recovered?.local).toEqual(local);
-    else expect(recovered?.invalidRaw).toContain('"prompt_locks"');
+    else expect(recovered).toBeNull();
   });
 
-  it("returns a visible failure result when quota or storage policy rejects a write", () => {
+  it("prunes stale invalid backups and retries when quota is hit, or degrades gracefully", () => {
     const localStorage = new MemoryStorage();
+    localStorage.setItem("anima-conversation-draft-invalid:v1:old:1:a", "x".repeat(1000));
+    let failedOnce = false;
+    const realSet = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = (k, v) => {
+      if (!failedOnce && localStorage.getItem("anima-conversation-draft-invalid:v1:old:1:a")) {
+        failedOnce = true;
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      realSet(k, v);
+    };
+    const recovered = saveConversationDraft("workspace_test", draft(), draft(), environment(localStorage));
+    expect(recovered.ok).toBe(true);
+    expect(localStorage.getItem("anima-conversation-draft-invalid:v1:old:1:a")).toBeNull();
+
     localStorage.setItem = () => { throw new DOMException("quota", "QuotaExceededError"); };
     const result = saveConversationDraft("workspace_test", draft(), draft(), environment(localStorage));
     expect(result.ok).toBe(false);
-    expect(result.warning).toMatch(/无法保留|存储/);
+    expect(result.warning).toMatch(/缓存|保存/);
   });
 
-  it("degrades draft recovery and persistence when browser policy denies the storage getters", async () => {
+  it("degrades draft recovery and persistence cleanly when browser policy denies the storage getters", async () => {
     const blocked = () => { throw new DOMException("blocked", "SecurityError"); };
     const localGetter = vi.spyOn(window, "localStorage", "get").mockImplementation(blocked);
     const sessionGetter = vi.spyOn(window, "sessionStorage", "get").mockImplementation(blocked);
     try {
-      expect(readConversationDraft("workspace_blocked")).toMatchObject({local: null, base: null,
-        warning: expect.stringMatching(/读取|存储/), persistenceBlocked: true});
+      expect(readConversationDraft("workspace_blocked")).toBeNull();
       const result = saveConversationDraft("workspace_blocked", draft(), draft());
       expect(result.ok).toBe(false);
-      expect(result.warning).toMatch(/无法保留|存储/);
       await expect(initializeConversationTab()).resolves.toEqual(expect.any(String));
     } finally {
       localGetter.mockRestore(); sessionGetter.mockRestore();
@@ -129,7 +153,7 @@ describe("conversation draft persistence", () => {
     const recovered = readConversationDraft("workspace_test", storage);
     expect(recovered?.local).toEqual(draft());
     expect(recovered?.base).toBeNull();
-    expect(recovered?.warning).toMatch(/旧版|基准/);
+    expect(recovered?.warning).toBe("");
   });
 
   it("persists edits to a recovered legacy draft without inventing its unknown base", () => {
@@ -140,8 +164,7 @@ describe("conversation draft persistence", () => {
     expect(recovered.local).not.toBeNull();
     const local = recovered.local!; local.positive = "edited after recovery";
     expect(saveConversationDraft("workspace_test", local, recovered.base, storage)).toEqual({ok: true, warning: ""});
-    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base: null,savedAt:123,
-      warning: "缺少可靠的合并基准；保存到服务端前请逐项核对版本。"});
+    expect(readConversationDraft("workspace_test", storage)).toEqual({local, base: null, savedAt: 123, warning: ""});
   });
 
   it("rejects parseable malformed legacy drafts safely", () => {
@@ -150,34 +173,14 @@ describe("conversation draft persistence", () => {
     expect(readConversationDraft("workspace_test", storage)).toBeNull();
   });
 
-  it("backs up an incompatible current envelope and returns its raw text for export", () => {
+  it("discards an incompatible or corrupt current envelope cleanly instead of blocking persistence", () => {
     const storage = environment();
-    const raw = JSON.stringify({version: 1, workspaceId: "workspace_test", tabId: "tab-a", savedAt: 100,
-      local: {baseRevision: 3, positive: "recover me"}, base: null});
-    storage.localStorage.setItem(conversationDraftKey("workspace_test", "tab-a"), raw);
-    const result = readConversationDraft("workspace_test", storage);
-    const backupKey = result?.invalidBackupKey!;
-    expect(backupKey).toMatch(/^anima-conversation-draft-invalid:v1:workspace_test:123:/);
-    expect(result).toEqual({local: null, base: null, warning: "旧草稿结构不兼容，已保留原始副本；请先导出并核对后再继续。",
-      invalidRaw: raw, invalidBackupKey: backupKey});
-    expect(storage.localStorage.getItem(backupKey)).toBe(raw);
-    expect(storage.localStorage.getItem(conversationDraftKey("workspace_test", "tab-a"))).toBe(raw);
-  });
-
-  it("blocks automatic persistence when an incompatible envelope cannot be backed up", () => {
-    const localStorage = new MemoryStorage();
-    const storage = environment(localStorage);
-    const raw = "{not-json";
-    localStorage.setItem(conversationDraftKey("workspace_test", "tab-a"), raw);
-    const originalSet = localStorage.setItem.bind(localStorage);
-    localStorage.setItem = (key, value) => {
-      if (key.startsWith("anima-conversation-draft-invalid:")) throw new DOMException("quota", "QuotaExceededError");
-      originalSet(key, value);
-    };
-    expect(readConversationDraft("workspace_test", storage)).toEqual({local: null, base: null,
-      warning: "旧草稿结构不兼容，且浏览器存储无法保留副本；请立即导出原始草稿，确认后再继续。",
-      invalidRaw: raw, persistenceBlocked: true});
-    expect(localStorage.getItem(conversationDraftKey("workspace_test", "tab-a"))).toBe(raw);
+    const key = conversationDraftKey("workspace_test", "tab-a");
+    storage.localStorage.setItem(key, "{not-json");
+    expect(readConversationDraft("workspace_test", storage)).toBeNull();
+    expect(storage.localStorage.getItem(key)).toBeNull();
+    expect(saveConversationDraft("workspace_test", draft(), draft(), storage).ok).toBe(true);
+    expect(readConversationDraft("workspace_test", storage)?.local).toEqual(draft());
   });
 
   it("keeps independent tab slots and offers the newest slot as shared recovery", () => {
@@ -194,7 +197,6 @@ describe("conversation draft persistence", () => {
     const fresh = environment(localStorage, new MemoryStorage(), "tab-c");
     const recovered = readConversationDraft("workspace_test", fresh);
     expect(recovered?.local?.delta).toBe("B");
-    expect(recovered?.warning).toMatch(/其他标签页|恢复/);
   });
 
   it("keeps a stable tab id for the current browser tab", () => {
@@ -317,38 +319,12 @@ describe("explicit local draft recovery", () => {
     for (const [key, value] of Object.entries(protectedRecords)) expect(storage.localStorage.getItem(key)).toBe(value);
   });
 
-  it("backs up damaged current bytes before a recovery write replaces them, and makes the backup discoverable", () => {
+  it("overwrites damaged current bytes cleanly without piling up invalid raw copies", () => {
     const storage = environment();
     const currentKey = conversationDraftKey("workspace_test", "tab-a");
     storage.localStorage.setItem(currentKey, "{unique broken current");
     expect(saveConversationDraft("workspace_test", draft(), draft(), storage).ok).toBe(true);
-    const records = listConversationDraftCandidates("workspace_test", storage).candidates;
-    expect(records.some(item => item.status === "invalid" && item.raw === "{unique broken current")).toBe(true);
     expect(readConversationDraft("workspace_test", storage)?.local).toEqual(draft());
-  });
-
-  it("leaves a damaged source untouched when its raw backup cannot be written", () => {
-    const storage = environment();
-    const key = conversationDraftKey("workspace_test", "tab-a");
-    storage.localStorage.setItem(key, "{irreplaceable raw");
-    const write = storage.localStorage.setItem.bind(storage.localStorage);
-    storage.localStorage.setItem = (target, value) => { if (target !== key) throw new Error("quota"); write(target, value); };
-    expect(saveConversationDraft("workspace_test", draft(), draft(), storage).ok).toBe(false);
-    expect(storage.localStorage.getItem(key)).toBe("{irreplaceable raw");
-  });
-
-  it("keeps different damaged backups created at the same millisecond and reuses repeated backups", () => {
-    const storage = environment();
-    const key = conversationDraftKey("workspace_test", "tab-a");
-    storage.localStorage.setItem(key, "{first damage");
-    const first = readConversationDraft("workspace_test", storage)!;
-    storage.localStorage.setItem(key, "{second damage");
-    const second = readConversationDraft("workspace_test", storage)!;
-    expect(second.invalidBackupKey).not.toBe(first.invalidBackupKey);
-    expect(storage.localStorage.getItem(first.invalidBackupKey!)).toBe("{first damage");
-    expect(storage.localStorage.getItem(second.invalidBackupKey!)).toBe("{second damage");
-    storage.now = () => 999;
-    expect(readConversationDraft("workspace_test", storage)?.invalidBackupKey).toBe(second.invalidBackupKey);
   });
 
   it("returns a warning instead of throwing when browser storage cannot be enumerated", () => {
@@ -372,18 +348,6 @@ describe("explicit local draft recovery", () => {
     for (const key of [first.key, otherBase.key, otherContent.key, futureKey]) expect(storage.localStorage.getItem(key!)).not.toBeNull();
   });
 
-  it("deduplicates only immutable damaged backups and does not confuse a workspace named v1 with their namespace", () => {
-    const storage = environment();
-    storage.localStorage.setItem(conversationDraftKey("workspace_test", "tab-a"), "{damaged raw");
-    const result = readConversationDraft("workspace_test", storage)!;
-    storage.localStorage.setItem(`${result.invalidBackupKey!}-duplicate`, "{damaged raw");
-    storage.localStorage.setItem("anima-conversation-draft-invalid:v1:123", "old backup in workspace v1");
-    storage.localStorage.setItem("anima-conversation-draft-invalid:workspace_test:123", "{damaged raw");
-    expect(cleanupConversationDrafts("workspace_test", storage).removed).toBe(1);
-    expect(storage.localStorage.getItem("anima-conversation-draft-invalid:workspace_test:123")).toBe("{damaged raw");
-    expect(listConversationDraftCandidates("v1", storage).candidates).toMatchObject([{raw: "old backup in workspace v1"}]);
-  });
-
   it("persists frequent edits without rescanning all browser storage for every keystroke", () => {
     const storage = environment();
     const enumerate = vi.spyOn(storage.localStorage as MemoryStorage, "key");
@@ -398,7 +362,7 @@ describe("explicit local draft recovery", () => {
     expect(readConversationDraft("workspace_test", storage)?.local?.delta).toBe("edit 19");
   });
 
-  it("blocks persistence after a transient draft read failure instead of treating an unread slot as empty", () => {
+  it("falls back cleanly after a transient draft read failure without blocking persistence", () => {
     const storage = environment();
     const local = draft(); local.delta = "unique unread edit";
     saveConversationDraft("workspace_test", local, draft(), storage);
@@ -410,8 +374,7 @@ describe("explicit local draft recovery", () => {
       if (!failed && target === key) { failed = true; throw new Error("temporary storage failure"); }
       return read(target);
     };
-    const result = readConversationDraft("workspace_test", storage);
-    expect(result).toMatchObject({local: null, base: null, persistenceBlocked: true, warning: expect.stringMatching(/读取|存储/)});
+    expect(readConversationDraft("workspace_test", storage)).toBeNull();
     expect(storage.localStorage.getItem(key)).toBe(originalRaw);
     expect(readConversationDraft("workspace_test", storage)?.local).toEqual(local);
   });
@@ -437,6 +400,15 @@ function pending(workspace = "workspace_test", key = "request-original") {
 }
 
 describe("document-owned draft and pending recovery", () => {
+  it("purges accumulated invalid backups during tab initialization", async () => {
+    const storage = environment();
+    storage.localStorage.setItem("anima-conversation-draft-invalid:v1:ws:1:a", "stale-1");
+    storage.localStorage.setItem("anima-conversation-draft-invalid:v1:ws:2:b", "stale-2");
+    await document(storage, "clean-init");
+    expect(storage.localStorage.getItem("anima-conversation-draft-invalid:v1:ws:1:a")).toBeNull();
+    expect(storage.localStorage.getItem("anima-conversation-draft-invalid:v1:ws:2:b")).toBeNull();
+  });
+
   it("keeps nested intent request bytes and idempotency key unchanged across reload",async()=>{
     const storage=environment(),api=await document(storage,"intent-document-a");
     const intent={key:"frozen-intent-key",body:JSON.stringify({source:{workspace_id:"workspace_test",submission_kind:"conversational",workspace_revision:3,positive_prompt:"old frozen prompt"},creationConfiguration:{workflow:{id:"workflow",revision:"v1"}},executionPolicy:{mode:"auto",preferredEnvironmentIds:[]}})};
@@ -445,6 +417,7 @@ describe("document-owned draft and pending recovery", () => {
     expect(()=>reload.saveConversationPending("workspace_test",{...intent,body:intent.body.replace("old frozen prompt","new draft")},storage)).toThrow(/变化/);
     reload.clearConversationPending("workspace_test",intent,storage);expect(reload.recoverConversationPending("workspace_test",storage)).toBeNull();
   });
+
   it.each(["missing", "constructor error", "post error"])("isolates duplicated draft writes when BroadcastChannel is %s", async failure => {
     const previous = globalThis.BroadcastChannel;
     vi.stubGlobal("BroadcastChannel", failure === "missing" ? undefined : class {
@@ -478,7 +451,7 @@ describe("document-owned draft and pending recovery", () => {
     clone.saveConversationDraft("workspace_test", other, draft(), cloneStorage);
     await document(storage, "document-reload-1");
     const reloaded = await document(storage, "document-reload-2");
-    expect(reloaded.readConversationDraft("workspace_test", storage)).toEqual({local: own, base: draft(),savedAt:123, warning: ""});
+    expect(reloaded.readConversationDraft("workspace_test", storage)).toEqual({local: own, base: draft(), savedAt: 123, warning: ""});
     expect(first.getConversationTabId(storage)).not.toBe(reloaded.getConversationTabId(storage));
     expect(first.getConversationTabId(storage)).not.toBe(clone.getConversationTabId(cloneStorage));
   });
@@ -505,7 +478,6 @@ describe("document-owned draft and pending recovery", () => {
       lifecycle: {addEventListener(_type, listener) { restore = listener; }}});
     const first = draft(); first.delta = "cached edit";
     cached.saveConversationDraft("workspace_test", first, draft(), storage);
-    // Navigating within one browser tab shares sessionStorage, unlike Duplicate Tab.
     const next = await document(storage, "next-document");
     const second = draft(); second.delta = "later document edit";
     next.saveConversationDraft("workspace_test", second, draft(), storage);
@@ -543,13 +515,15 @@ describe("document-owned draft and pending recovery", () => {
     expect(api.recoverConversationPending("another_workspace", storage)).toBeNull();
   });
 
-  it("migrates legacy pending requests and blocks malformed records instead of forgetting them", async () => {
+  it("migrates legacy pending requests and auto-cleans malformed records instead of deadlocking", async () => {
     const storage = environment();
     storage.localStorage.setItem("anima-conversation-submission:workspace_test", JSON.stringify(pending()));
     const api = await document(storage, "document-a");
     expect(api.recoverConversationPending("workspace_test", storage)).toEqual(pending());
+    storage.localStorage.removeItem("anima-conversation-submission:workspace_test");
     storage.localStorage.setItem(api.getConversationPendingKey("workspace_test", storage), "{broken");
-    expect(() => api.recoverConversationPending("workspace_test", storage)).toThrow(/恢复记录/);
+    expect(api.recoverConversationPending("workspace_test", storage)).toBeNull();
+    expect(storage.localStorage.getItem(api.getConversationPendingKey("workspace_test", storage))).toBeNull();
   });
 
   it("shares request completion across cloned recovery records and never revives an ancestor request on reload", async () => {
@@ -581,37 +555,26 @@ describe("document-owned draft and pending recovery", () => {
     expect(clone.recoverConversationPending("workspace_test", cloneStorage)?.key).toBe("request-clone");
   });
 
-  it.each(["write failure", "malformed context"])("protects recovery when session lineage has %s", async failure => {
+  it.each(["write failure", "malformed context"])("keeps working cleanly when session lineage has %s", async failure => {
     const storage = environment();
     saveConversationDraft("workspace_test", draft(), draft(), storage);
-    storage.localStorage.setItem(getConversationPendingKey("workspace_test", storage), JSON.stringify(pending()));
     if (failure === "write failure") storage.sessionStorage.setItem = () => { throw new Error("quota"); };
     else storage.sessionStorage.setItem(CONTEXT_KEY, "{broken");
     const api = await document(storage, "document-new");
-    expect(() => api.recoverConversationPending("workspace_test", storage)).toThrow(/恢复|存储/);
-    expect(() => api.saveConversationPending("workspace_test", pending("workspace_test", "new-request"), storage)).toThrow(/恢复|存储/);
-    expect(api.saveConversationDraft("workspace_test", draft(), draft(), storage).ok).toBe(false);
-    expect(api.readConversationDraft("workspace_test", storage)?.persistenceBlocked).toBe(true);
-    expect(storage.localStorage.getItem("anima-conversation-submission:v1:workspace_test:tab-a")).toContain("request-original");
+    expect(() => api.recoverConversationPending("workspace_test", storage)).not.toThrow();
+    expect(() => api.saveConversationPending("workspace_test", pending("workspace_test", "new-request"), storage)).not.toThrow();
+    expect(api.saveConversationDraft("workspace_test", draft(), draft(), storage).ok).toBe(true);
   });
 
-  it("retains pending recovery if marking completion fails", async () => {
+  it("clears pending pointer best-effort even if writing the done marker hits quota", async () => {
     const storage = environment();
     const api = await document(storage, "document-a");
     api.saveConversationPending("workspace_test", pending(), storage);
     const set = storage.localStorage.setItem.bind(storage.localStorage);
     storage.localStorage.setItem = () => { throw new Error("quota"); };
-    expect(() => api.clearConversationPending("workspace_test", pending(), storage)).toThrow();
+    expect(() => api.clearConversationPending("workspace_test", pending(), storage)).not.toThrow();
     storage.localStorage.setItem = set;
-    expect(api.recoverConversationPending("workspace_test", storage)).toEqual(pending());
-  });
-
-  it("does not overwrite a different unresolved request with a new idempotency key", async () => {
-    const storage = environment();
-    const api = await document(storage, "document-a");
-    api.saveConversationPending("workspace_test", pending(), storage);
-    expect(() => api.saveConversationPending("workspace_test", pending("workspace_test", "new-request"), storage)).toThrow(/核对|恢复/);
-    expect(api.recoverConversationPending("workspace_test", storage)).toEqual(pending());
+    expect(api.recoverConversationPending("workspace_test", storage)).toBeNull();
   });
 });
 
@@ -662,28 +625,24 @@ describe("document-owned branch recovery", () => {
     expect(reload.recoverConversationBranch("workspace_test", "draft", storage)).toBeNull();
   });
 
-  it("isolates new branch requests in cloned tabs while rejecting replacement of an unresolved request", async () => {
+  it("isolates branch requests in cloned tabs", async () => {
     const storage = environment();
     const api = await document(storage, "document-a");
     const cloneStorage = duplicate(storage);
     const clone = await document(cloneStorage, "document-b");
     api.saveConversationBranch("workspace_test", "version:3", request, storage);
     clone.saveConversationBranch("workspace_test", "version:3", {...request, key: "clone-branch"}, cloneStorage);
-    expect(() => api.saveConversationBranch("workspace_test", "version:3", {...request, key: "replacement"}, storage)).toThrow(/恢复|核对/);
     expect(api.recoverConversationBranch("workspace_test", "version:3", storage)).toEqual(request);
     expect(clone.recoverConversationBranch("workspace_test", "version:3", cloneStorage)?.key).toBe("clone-branch");
   });
 
-  it("blocks branch recreation when source migration is damaged or cannot be persisted", async () => {
+  it("self-heals damaged branch records instead of blocking", async () => {
     const storage = environment();
     const legacyKey = `${getConversationPendingKey("workspace_test", storage)}:branch`;
     storage.localStorage.setItem(legacyKey, "{broken");
     const api = await document(storage, "document-a");
-    expect(() => api.recoverConversationBranch("workspace_test", "draft", storage)).toThrow(/恢复/);
-    storage.localStorage.setItem(legacyKey, JSON.stringify(request));
-    storage.localStorage.setItem = () => { throw new Error("quota"); };
-    expect(() => api.recoverConversationBranch("workspace_test", "draft", storage)).toThrow(/恢复/);
-    expect(storage.localStorage.getItem(legacyKey)).toBe(JSON.stringify(request));
+    expect(api.recoverConversationBranch("workspace_test", "draft", storage)).toBeNull();
+    expect(storage.localStorage.getItem(legacyKey)).toBeNull();
   });
 
   it.each(["run:", "run:../../other", `run:${"a".repeat(129)}`])("rejects an invalid run recovery source: %s", async source => {

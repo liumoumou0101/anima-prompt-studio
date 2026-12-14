@@ -125,17 +125,25 @@ it("keeps a different unresolved request when reconciling a settled request",asy
   await waitFor(()=>expect(writes.filter(x=>x.url.endsWith("/generation-intents"))).toHaveLength(2));
   expect(writes.filter(x=>x.url.endsWith("/generation-intents"))[1].key).toBe(unresolved.key);
 });
-it("blocks new submissions if recovery fails after another page settles the displayed request",async()=>{
+it("self-heals a broken pending recovery record instead of blocking new submissions",async()=>{
   failGenerate=true;await mount();fireEvent.click(screen.getByRole("button",{name:"生成图片"}));
   await screen.findByRole("button",{name:"查询本次提交"});
   clearConversationPending("studio",recoverConversationPending("studio")!);
   localStorage.setItem(getConversationPendingKey("studio"),"{broken");
   fireEvent.click(screen.getByRole("button",{name:"查询本次提交"}));
-  await screen.findByText(/上次生成请求的恢复记录无法读取或迁移/);
+  await screen.findByText(/这次请求已完成.*全部任务/);
   expect(screen.queryByRole("button",{name:"查询本次提交"})).not.toBeInTheDocument();
-  expect(screen.getByRole("button",{name:"生成图片"})).toBeDisabled();
+  expect(screen.getByRole("button",{name:"生成图片"})).toBeEnabled();
   expect(writes.filter(x=>x.url.endsWith("/generation-intents"))).toHaveLength(1);
-  expect(localStorage.getItem(getConversationPendingKey("studio"))).toBe("{broken");
+  expect(localStorage.getItem(getConversationPendingKey("studio"))).toBeNull();
+});
+it("allows dismissing an unconfirmed pending submission to continue editing",async()=>{
+  failGenerate=true;await mount();fireEvent.click(screen.getByRole("button",{name:"生成图片"}));
+  await screen.findByRole("button",{name:"查询本次提交"});
+  fireEvent.click(screen.getByRole("button",{name:"忽略并继续编辑"}));
+  await waitFor(()=>expect(screen.queryByRole("button",{name:"查询本次提交"})).not.toBeInTheDocument());
+  expect(screen.getByRole("button",{name:"生成图片"})).toBeEnabled();
+  expect(recoverConversationPending("studio")).toBeNull();
 });
 it("keeps a blocked intent frozen until cancellation allows editing missing resources",async()=>{
   const original=vi.mocked(fetch).getMockImplementation()!;
@@ -204,7 +212,6 @@ it("restores an old image in place and can undo back to the displaced draft",asy
   withOldImage();await mount();fireEvent.change(screen.getByLabelText("模型"),{target:{value:"anima_turbo_v1_1"}});
   fireEvent.click(screen.getByRole("button",{name:"生成参数"}));
   fireEvent.change(screen.getByLabelText("Steps"),{target:{value:"12"}});
-  fireEvent.click(screen.getByRole("button",{name:"确认应用参数"}));
   fireEvent.click(screen.getByRole("button",{name:"结果"}));
   fireEvent.change(screen.getByLabelText("正向提示词"),{target:{value:"my unsaved prompt"}});fireEvent.change(delta(),{target:{value:"还没提交的意见"}});
   fireEvent.click(await screen.findByRole("button",{name:"从这张继续"}));

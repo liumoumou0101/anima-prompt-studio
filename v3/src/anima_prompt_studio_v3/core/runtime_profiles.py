@@ -25,18 +25,18 @@ class V3RuntimeProfiles:
     def __init__(self) -> None:
         self.profiles = {
             p.id: p for p in (
-                RuntimeProfile("moss_image_sft_int8", 25, 2.5, "er_sde", "simple", 1024, 1024),
-                RuntimeProfile("anima_base_v1", 35, 4.5, "er_sde", "normal"),
-                RuntimeProfile("anima_aesthetic_v1", 35, 4.5, "euler", "normal"),
-                RuntimeProfile("anima_aesthetic_v1_0", 35, 4.5, "euler", "normal"),
-                RuntimeProfile("anima_aesthetic_v1_1", 35, 4.5, "euler", "normal"),
-                RuntimeProfile("anima_turbo_v1", 10, 1, "er_sde", "simple"),
-                RuntimeProfile("anima_turbo_v1_1", 10, 1, "er_sde", "simple"),
+                RuntimeProfile("moss_image_sft_int8", 30, 3.0, "euler", "sgm_uniform", 1024, 1024),
+                RuntimeProfile("anima_base_v1", 30, 4.0, "er_sde", "simple"),
+                RuntimeProfile("anima_aesthetic_v1", 30, 4.0, "er_sde", "simple"),
+                RuntimeProfile("anima_aesthetic_v1_0", 30, 4.0, "er_sde", "simple"),
+                RuntimeProfile("anima_aesthetic_v1_1", 30, 4.0, "er_sde", "simple"),
+                RuntimeProfile("anima_turbo_v1", 10, 1.0, "euler", "simple"),
+                RuntimeProfile("anima_turbo_v1_1", 10, 1.0, "euler", "simple"),
                 RuntimeProfile("animayume_v1_0_final", 30, 5.5, "euler_ancestral", "normal"),
                 RuntimeProfile("anima_2_9b_preview_v1", 30, 4.0, "euler", "sgm_uniform"),
                 RuntimeProfile("animayume_v1_5_base", 30, 5.5, "euler_ancestral", "normal"),
                 RuntimeProfile("miaomiao_harem_anima_v1_6", 30, 4.5, "euler", "normal"),
-                RuntimeProfile("wai_anima_v1_0", 25, 4.5, "euler_ancestral", "normal"),
+                RuntimeProfile("wai_anima_v1_0", 28, 4.0, "er_sde", "simple"),
             )
         }
 

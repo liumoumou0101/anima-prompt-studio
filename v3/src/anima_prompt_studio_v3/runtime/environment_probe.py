@@ -31,7 +31,7 @@ class ProbeResult:
 
 
 class EnvironmentProbe:
-    CONNECTION_TTL = 30
+    CONNECTION_TTL = 180
     CAPABILITIES_TTL = 900
 
     def __init__(self, database, *, credentials=None, clock=time.monotonic, wall_clock=time.time, transport_factory=None, client_factory=ComfyUIClient):
@@ -58,8 +58,9 @@ class EnvironmentProbe:
             age = self.wall_clock() - cached['result']['checked_at']
             if cached['result']['connection_state'] != 'online' and self.wall_clock() < cached.get('backoff_until', 0):
                 return ProbeResult(**cached['result'])
-            # Weak identity always refreshes the required capabilities before acceptance.
-            if profile.connection_type != 'http' and cached['result']['identity_strength'] == 'strong' and 0 <= age <= self.CONNECTION_TTL:
+            # Strong-identity environments (SSH machine-id or authenticated HTTP gateway)
+            # reuse their recent probe result within CONNECTION_TTL instead of re-probing every run.
+            if cached['result']['identity_strength'] == 'strong' and 0 <= age <= self.CONNECTION_TTL:
                 capability = self._read('workflow_capabilities:' + profile.id, {})
                 if 0 <= self.wall_clock() - capability.get('checked_at', 0) <= self.CAPABILITIES_TTL:
                     return ProbeResult(**cached['result'])

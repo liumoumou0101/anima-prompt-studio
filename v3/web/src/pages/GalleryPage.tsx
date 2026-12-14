@@ -12,6 +12,7 @@ import {useGallerySelection} from "../lib/useGallerySelection";
 import {useBodyScrollLock} from "../lib/useBodyScrollLock";
 import type {MouseEvent} from "react";
 import {apiRequest, ApiClientError} from "../lib/api";
+import {createLoraPresetFromGallery} from "../lib/loraLibrary";
 import {getGallerySnapshot, loadGallery, patchGallerySnapshot, subscribeGallery} from "../lib/galleryStore";
 import type {GalleryAsset, GalleryProcessJob, GalleryResponse, GalleryTrashAsset, GalleryTrashResponse} from "../lib/types";
 import {EmptyState, ErrorState, LoadingState} from "../components/States";
@@ -52,6 +53,8 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
   const [jobs, setJobs] = useState<GalleryProcessJob[]>([]);
   const [processSelection, setProcessSelection] = useState<{items: GalleryAsset[]; operation: "regenerate" | "upscale"} | null>(null);
   const [regenCount, setRegenCount] = useState(1);
+  const [upscaleMode, setUpscaleMode] = useState<"upscale" | "upscale_refine">("upscale");
+  const [refineDenoise, setRefineDenoise] = useState(0.35);
   const processRequest = useRef<{body: string; key: string} | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -286,16 +289,54 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
         : `已从磁盘永久删除 ${result.deleted.length} 张图片，无法恢复。`);
     } catch (caught) { setError(caught as ApiClientError); } finally { setBusy(false); setActivity(""); }
   }
+  function openUpscaleDialog(items: GalleryAsset[]) {
+    const canRefine = Boolean(data?.processing?.refineAvailable) && items.every(item => Boolean(item.positive_prompt && item.model_profile));
+    setUpscaleMode(canRefine ? "upscale_refine" : "upscale");
+    setRefineDenoise(data?.processing?.refineDefaultDenoise ?? 0.35);
+    setProcessSelection({items, operation: "upscale"});
+  }
+  async function extractLoraPreset(item: GalleryAsset) {
+    setBusy(true); setError(null); setActivity("正在从图片提取 LoRA 效果套装…");
+    try {
+      const created = await createLoraPresetFromGallery(item.path);
+      setNotice(`已提取 LoRA 套装「${created.name}」（共 ${created.loras.length} 项 LoRA），可在 LoRA 库与工作台直接使用。`);
+    } catch (caught) {
+      setError(caught as ApiClientError);
+    } finally {
+      setBusy(false); setActivity("");
+    }
+  }
   async function submit(items: GalleryAsset[], operation: "regenerate" | "upscale") {
+    const effectiveOp = operation === "upscale" ? upscaleMode : "regenerate";
     const usable = operation === "regenerate" ? items.filter((item) => item.positive_prompt) : items;
-    if (!usable.length) return; setBusy(true); setError(null); setActivity(operation === "regenerate" ? "正在加入再生成队列…" : "正在加入图像放大队列…");
-    const body = JSON.stringify({paths: usable.map((item) => item.path), operation, count: operation === "regenerate" ? regenCount : 1});
+    if (!usable.length) return; setBusy(true); setError(null);
+    setActivity(
+      effectiveOp === "regenerate"
+        ? "正在加入再生成队列…"
+        : effectiveOp === "upscale_refine"
+          ? "正在加入 1.5× 原模型精修队列…"
+          : "正在加入图像放大队列…",
+    );
+    const payload: Record<string, unknown> = {
+      paths: usable.map((item) => item.path),
+      operation: effectiveOp,
+      count: effectiveOp === "regenerate" ? regenCount : 1,
+    };
+    if (effectiveOp === "upscale_refine") payload.denoise = refineDenoise;
+    const body = JSON.stringify(payload);
     if (processRequest.current?.body !== body) processRequest.current = {body, key: crypto.randomUUID()};
     try {
       const result = await apiRequest<{jobs: GalleryProcessJob[]; failed: ProcessFailure[]}>("/api/v3/gallery/process", {method: "POST", headers: {"Idempotency-Key": processRequest.current.key}, body});
       if (!result.jobs.length) throw new ApiClientError(processFailureMessage(result.failed) || "任务未能加入队列", "gallery_process_rejected");
       processRequest.current = null;
-      setJobs((current) => [...result.jobs, ...current.filter((job) => !result.jobs.some((added) => added.id === job.id))]); setJobsOpen(true); setSelected(new Set(result.failed.map(item => item.path))); setActive(null); setNotice(operation === "regenerate" ? `已加入 ${result.jobs.length} 项再生成任务。` : `已加入 ${result.jobs.length} 项 1.5× 放大任务。`);
+      setJobs((current) => [...result.jobs, ...current.filter((job) => !result.jobs.some((added) => added.id === job.id))]); setJobsOpen(true); setSelected(new Set(result.failed.map(item => item.path))); setActive(null);
+      setNotice(
+        effectiveOp === "regenerate"
+          ? `已加入 ${result.jobs.length} 项再生成任务。`
+          : effectiveOp === "upscale_refine"
+            ? `已加入 ${result.jobs.length} 项 1.5× 原模型精修放大任务（重绘幅度 ${refineDenoise.toFixed(2)}）。`
+            : `已加入 ${result.jobs.length} 项 1.5× 放大任务。`,
+      );
       if (result.failed.length) setError(new ApiClientError(`${result.failed.length} 项未加入队列：${processFailureMessage(result.failed)}`, "gallery_process_partial"));
     } catch (caught) {
       const error = caught as ApiClientError;
@@ -326,7 +367,7 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
         <button type="button" onClick={() => {setProject(""); setModel(""); setBatch("");}}>清除筛选</button>
         <button type="button" onClick={() => setFilterOpen(false)}>完成</button>
       </section>}
-      {jobsOpen && <section className="legacy-process-panel" aria-label="画廊处理任务"><header><strong>处理任务</strong><button type="button" onClick={() => setJobsOpen(false)} aria-label="关闭任务中心"><X size={17} /></button></header>{jobs.length ? jobs.map(job => <article key={job.id}><div><strong>{job.operation === "gallery_txt2img_more" ? "再出图" : "1.5× 图像放大"}</strong><span>{job.sourceName}</span></div><progress max="1" value={job.progress} /><small>{job.error || job.message || job.state}</small></article>) : <p>当前没有画廊处理任务。</p>}</section>}
+      {jobsOpen && <section className="legacy-process-panel" aria-label="画廊处理任务"><header><strong>处理任务</strong><button type="button" onClick={() => setJobsOpen(false)} aria-label="关闭任务中心"><X size={17} /></button></header>{jobs.length ? jobs.map(job => <article key={job.id}><div><strong>{job.operation === "gallery_txt2img_more" ? "再出图" : job.operation === "gallery_upscale_refine_1_5x" ? "1.5× 原模型精修" : "1.5× 图像放大"}</strong><span>{job.sourceName}</span></div><progress max="1" value={job.progress} /><small>{job.error || job.message || job.state}</small></article>) : <p>当前没有画廊处理任务。</p>}</section>}
     </div>
     {filterCount > 0 && view !== "trash" && <div className="gallery-filter-chips" aria-label="已选筛选条件">
       {project && <button type="button" onClick={() => setProject("")} aria-label={`清除项目 ${project}`}>{project}<X size={13} /></button>}
@@ -350,10 +391,10 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
     {view === "trash" ? <TrashGrid items={visibleTrash} selected={selected} onOpen={(item, event) => {if (selection.isSelectionClick(event)) selection.toggle(item.path, event); else {detailTrigger.current = event.currentTarget as HTMLElement; setActiveTrash(item);}}} onToggle={toggle} /> : <div className="legacy-gallery-body">{groups.length ? groups.map((group) => <Group key={group.key} group={group} selected={selected} active={active} thumbSize={thumbSize} onOpen={selectImage} onPreview={item => !selection.selecting && openPreview(item)} onToggle={toggle} onSelectGroup={selectGroup} />) : <EmptyState title="没有匹配的图片" detail="清除搜索或筛选条件后再试一次。" />}{visible.length < filtered.length && <button ref={loadMoreRef} type="button" className="legacy-load-more" onClick={() => setRenderLimit((value) => Math.min(value + 80, filtered.length))}>继续加载（剩余 {filtered.length - visible.length} 张）</button>}{sort !== "name" && groups.length > 1 && <aside className="legacy-date-rail" aria-label="日期导航">{groups.map((group) => <a key={group.key} href={`#date-${group.key}`}>{group.key === "unknown" ? "未知" : group.key.slice(5).replace("-", "/")}</a>)}</aside>}</div>}
     </div>
     {selection.box && createPortal(<div className="gallery-selection-box" aria-hidden="true" style={selection.box} />, document.body)}
-    {(view === "trash" ? selectedTrash : selectedAssets).length > 0 && <Selection selectedCount={(view === "trash" ? selectedTrash : selectedAssets).length} isTrash={view === "trash"} processing={data.processing} busy={busy} canCompare={selectedAssets.length >= 2 && selectedAssets.length <= 4} onClear={() => {selection.clear(); selection.setSelecting(false);}} onKeep={() => void changeState(selectedAssets, "kept")} onReject={() => void changeState(selectedAssets, "rejected")} onTrash={() => void move(selectedAssets)} onRestore={() => void restore(selectedTrash)} onDelete={() => void deleteForever(selectedTrash)} onDeleteDirect={() => void deleteAssetsForever(selectedAssets)} onRegen={() => { setRegenCount(1); setProcessSelection({items: selectedAssets, operation: "regenerate"}); }} onUpscale={() => setProcessSelection({items: selectedAssets, operation: "upscale"})} onCompare={() => setCompareOpen(true)} />}
-    {active && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActive(null)} /><Detail asset={active} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} position={activeIndex} total={filtered.length} onPrevious={() => setActive(filtered[activeIndex - 1])} onNext={() => setActive(filtered[activeIndex + 1])} processing={data.processing} onClose={() => setActive(null)} onPreview={() => openPreview(active)} onCopy={copy} onReveal={reveal} onState={(state) => void changeState([active], state)} onRegen={() => { setRegenCount(1); setProcessSelection({items: [active], operation: "regenerate"}); }} onUpscale={() => setProcessSelection({items: [active], operation: "upscale"})} onTrash={() => void move([active])} onDelete={() => void deleteAssetsForever([active])} /></div>}
+    {(view === "trash" ? selectedTrash : selectedAssets).length > 0 && <Selection selectedCount={(view === "trash" ? selectedTrash : selectedAssets).length} isTrash={view === "trash"} processing={data.processing} busy={busy} canCompare={selectedAssets.length >= 2 && selectedAssets.length <= 4} onClear={() => {selection.clear(); selection.setSelecting(false);}} onKeep={() => void changeState(selectedAssets, "kept")} onReject={() => void changeState(selectedAssets, "rejected")} onTrash={() => void move(selectedAssets)} onRestore={() => void restore(selectedTrash)} onDelete={() => void deleteForever(selectedTrash)} onDeleteDirect={() => void deleteAssetsForever(selectedAssets)} onRegen={() => { setRegenCount(1); setProcessSelection({items: selectedAssets, operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog(selectedAssets)} onCompare={() => setCompareOpen(true)} />}
+    {active && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActive(null)} /><Detail asset={active} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} position={activeIndex} total={filtered.length} onPrevious={() => setActive(filtered[activeIndex - 1])} onNext={() => setActive(filtered[activeIndex + 1])} processing={data.processing} onClose={() => setActive(null)} onPreview={() => openPreview(active)} onCopy={copy} onReveal={reveal} onState={(state) => void changeState([active], state)} onRegen={() => { setRegenCount(1); setProcessSelection({items: [active], operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog([active])} onExtractLoraPreset={() => void extractLoraPreset(active)} onTrash={() => void move([active])} onDelete={() => void deleteAssetsForever([active])} /></div>}
     {activeTrash && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActiveTrash(null)} /><TrashDetail asset={activeTrash} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} onClose={() => setActiveTrash(null)} onRestore={() => void restore([activeTrash])} onDelete={() => void deleteForever([activeTrash])} /></div>}
-    {processSelection && <ProcessDialog selection={processSelection} count={regenCount} busy={busy} onCount={setRegenCount} onCancel={() => setProcessSelection(null)} onSubmit={() => void submit(processSelection.items, processSelection.operation)} />}
+    {processSelection && <ProcessDialog selection={processSelection} count={regenCount} busy={busy} processing={data.processing} upscaleMode={upscaleMode} refineDenoise={refineDenoise} onUpscaleMode={setUpscaleMode} onRefineDenoise={setRefineDenoise} onCount={setRegenCount} onCancel={() => setProcessSelection(null)} onSubmit={() => void submit(processSelection.items, processSelection.operation)} />}
     {compareOpen && <GalleryCompare assets={selectedAssets} onClose={() => setCompareOpen(false)} />}
     {preview && <ImagePreview index={preview.index} onClose={() => setPreview(null)} images={preview.images} />}
   </>}</section>;
@@ -444,9 +485,9 @@ function Photo({asset, width, height, selected, active, onOpen, onPreview, onTog
 }
 
 function TrashGrid({items, selected, onOpen, onToggle}: {items: GalleryTrashAsset[]; selected: Set<string>; onOpen: (item: GalleryTrashAsset, event: MouseEvent) => void; onToggle: (path: string, event: MouseEvent) => void}) { return !items.length ? <EmptyState title="画廊回收站是空的" detail="移入回收站的图片会出现在这里。" /> : <div className="legacy-trash-grid">{items.map((item) => <article key={item.path} data-selection-path={item.path} className={`legacy-photo-card${selected.has(item.path) ? " is-selected" : ""}`}><button type="button" className="legacy-photo-open" onClick={event => onOpen(item, event)} aria-label={`查看 ${item.name}`}><img src={item.thumbnail_url} alt={item.name} /></button><button type="button" className="legacy-selection-toggle" onClick={event => onToggle(item.path, event)} aria-pressed={selected.has(item.path)} aria-label={`${selected.has(item.path) ? "取消选择" : "选择"} ${item.name}`}>{selected.has(item.path) && <Check size={16} />}</button><span className="legacy-photo-name">{item.name}</span></article>)}</div>; }
-function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, onNext, processing, onClose, onPreview, onCopy, onReveal, onState, onRegen, onUpscale, onTrash, onDelete}: {
+function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, onNext, processing, onClose, onPreview, onCopy, onReveal, onState, onRegen, onUpscale, onExtractLoraPreset, onTrash, onDelete}: {
   asset: GalleryAsset; busy: boolean; docked: boolean; returnFocus: {current: HTMLElement | null}; position: number; total: number; onPrevious: () => void; onNext: () => void;
-  processing?: GalleryResponse["processing"]; onClose: () => void; onPreview: () => void; onCopy: (text: string, label: string) => Promise<void>; onReveal: (item: GalleryAsset) => Promise<void>; onState: (state: "" | "kept" | "rejected") => void; onRegen: () => void; onUpscale: () => void; onTrash: () => void; onDelete: () => void;
+  processing?: GalleryResponse["processing"]; onClose: () => void; onPreview: () => void; onCopy: (text: string, label: string) => Promise<void>; onReveal: (item: GalleryAsset) => Promise<void>; onState: (state: "" | "kept" | "rejected") => void; onRegen: () => void; onUpscale: () => void; onExtractLoraPreset: () => void; onTrash: () => void; onDelete: () => void;
 }) {
   const params = Object.entries(asset.generation_params || {}).filter(([key]) => !["width", "height"].includes(key));
   const comparisonPosition = artistComparisonPosition(asset);
@@ -471,6 +512,7 @@ function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, 
       <details ref={moreRef} className="gallery-detail-more"><summary aria-label="更多图片操作"><DotsThree size={22} /></summary><div className="gallery-detail-menu">
         <GalleryReferenceButton key={asset.path} path={asset.path} disabled={busy} />
         <UpscaleButton busy={busy} processing={processing} onClick={onUpscale} />
+        {asset.source !== "external" && <button type="button" disabled={busy} onClick={onExtractLoraPreset}><SlidersHorizontal size={15} />提取为 LoRA 套装</button>}
         <button type="button" disabled={busy} aria-pressed={asset.state === "rejected"} onClick={() => onState(asset.state === "rejected" ? "" : "rejected")}><X size={15} />{asset.state === "rejected" ? "取消淘汰" : "淘汰"}</button>
         <button type="button" disabled={busy} onClick={() => void onReveal(asset)}><FolderOpen size={16} />在文件夹中显示</button>
         <button type="button" disabled={busy} className="is-danger" aria-label="移入回收站" onClick={onTrash}><Trash size={16} />移入画廊回收站</button>
@@ -497,8 +539,9 @@ function UpscaleButton({processing, busy, onClick}: {processing?: GalleryRespons
     <MagicWand size={16} />1.5× 图像放大
   </button>{reason && <small id={descriptionId} className="gallery-upscale-reason">{reason}</small>}</>;
 }
-function ProcessDialog({selection, count, busy, onCount, onCancel, onSubmit}: {selection: {items: GalleryAsset[]; operation: "regenerate" | "upscale"}; count: number; busy: boolean; onCount: (value: number) => void; onCancel: () => void; onSubmit: () => void}) {
+function ProcessDialog({selection, count, busy, processing, upscaleMode, refineDenoise, onUpscaleMode, onRefineDenoise, onCount, onCancel, onSubmit}: {selection: {items: GalleryAsset[]; operation: "regenerate" | "upscale"}; count: number; busy: boolean; processing?: GalleryResponse["processing"]; upscaleMode: "upscale" | "upscale_refine"; refineDenoise: number; onUpscaleMode: (mode: "upscale" | "upscale_refine") => void; onRefineDenoise: (value: number) => void; onCount: (value: number) => void; onCancel: () => void; onSubmit: () => void}) {
   const regen = selection.operation === "regenerate";
+  const canRefine = Boolean(processing?.refineAvailable) && selection.items.every(item => Boolean(item.positive_prompt && item.model_profile));
   const layerRef = useRef<HTMLDivElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const cancelHandler = useRef(onCancel);
@@ -513,7 +556,7 @@ function ProcessDialog({selection, count, busy, onCount, onCancel, onSubmit}: {s
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); cancelHandler.current();}
       if (event.key !== "Tab") return;
-      const focusable = [...(layer?.querySelectorAll<HTMLElement>("button:not(:disabled), select:not(:disabled)") || [])];
+      const focusable = [...(layer?.querySelectorAll<HTMLElement>("button:not(:disabled), select:not(:disabled), input:not(:disabled)") || [])];
       const first = focusable[0], last = focusable[focusable.length - 1];
       if (event.shiftKey && document.activeElement === first) {event.preventDefault(); last?.focus({preventScroll: true});}
       else if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first?.focus({preventScroll: true});}
@@ -525,4 +568,24 @@ function ProcessDialog({selection, count, busy, onCount, onCancel, onSubmit}: {s
       if (previous?.isConnected) previous.focus({preventScroll: true});
     };
   }, []);
-  return createPortal(<div ref={layerRef} className="legacy-dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}><section className="legacy-process-dialog" role="dialog" aria-modal="true" aria-label={regen ? "沿用原条件再出图" : "加入 1.5× 图像放大队列"}><header>{regen ? <Images size={22} /> : <MagicWand size={22} />}<div><h2>{regen ? "沿用原条件再出图" : "加入 1.5× 图像放大队列"}</h2><p>将顺序处理 {selection.items.length} 张图片，结果不会覆盖原图。</p><p>{regen ? "沿用原图模型、工作流、正负提示词和资源，使用新的随机种子。缺少完整记录的图片需到会话工作台重新选择生成条件。" : "使用当前出图环境的超分辨率模型放大原图，按原图宽高的 1.5 倍保存新图。"}</p></div></header><div className="legacy-process-source"><img src={selection.items[0].thumbnail_url} alt="" /><span>{selection.items[0].name}</span></div>{regen && <label>每张再出<select value={count} onChange={(event) => onCount(Number(event.target.value))}>{[1, 2, 3, 4].map((item) => <option key={item} value={item}>{item} 张</option>)}</select></label>}<footer><button ref={cancelRef} type="button" onClick={onCancel}>取消</button><button type="button" className="is-primary" disabled={busy} onClick={onSubmit}>{busy ? "正在加入…" : "加入队列"}</button></footer></section></div>, document.body); }
+  return createPortal(<div ref={layerRef} className="legacy-dialog-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onCancel()}><section className="legacy-process-dialog" role="dialog" aria-modal="true" aria-label={regen ? "沿用原条件再出图" : "加入 1.5× 图像放大队列"}><header>{regen ? <Images size={22} /> : <MagicWand size={22} />}<div><h2>{regen ? "沿用原条件再出图" : "加入 1.5× 图像放大队列"}</h2><p>将顺序处理 {selection.items.length} 张图片，结果不会覆盖原图。</p><p>{regen ? "沿用原图模型、工作流、正负提示词和资源，使用新的随机种子。缺少完整记录的图片需到会话工作台重新选择生成条件。" : upscaleMode === "upscale_refine" ? "先放大到 1.5 倍，再使用原图底模、原提示词与原 LoRA 做低幅重绘，真正补充发丝、服饰与光影细节。" : "使用当前出图环境的超分辨率模型放大原图，按原图宽高的 1.5 倍保存新图（速度快、零变形）。"}</p></div></header><div className="legacy-process-source"><img src={selection.items[0].thumbnail_url} alt="" /><span>{selection.items[0].name}</span></div>{regen && <label>每张再出<select value={count} onChange={(event) => onCount(Number(event.target.value))}>{[1, 2, 3, 4].map((item) => <option key={item} value={item}>{item} 张</option>)}</select></label>}{!regen && processing?.refineAvailable && <div style={{display: "grid", gap: "8px", marginTop: "4px"}}>
+    <label style={{display: "flex", alignItems: "center", gap: "8px", cursor: canRefine ? "pointer" : "not-allowed", opacity: canRefine ? 1 : 0.6}}>
+      <input type="radio" name="gallery-upscale-mode" checked={upscaleMode === "upscale_refine"} disabled={!canRefine} onChange={() => onUpscaleMode("upscale_refine")} />
+      <span><strong>原模型精修放大 1.5×</strong>（补充更多细节{!canRefine ? " · 所选含无原记录图片不可用" : ""}）</span>
+    </label>
+    <label style={{display: "flex", alignItems: "center", gap: "8px", cursor: "pointer"}}>
+      <input type="radio" name="gallery-upscale-mode" checked={upscaleMode === "upscale"} onChange={() => onUpscaleMode("upscale")} />
+      <span><strong>快速超分 1.5×</strong>（纯超分辨率模型 · 零变形）</span>
+    </label>
+    {upscaleMode === "upscale_refine" && canRefine && <div style={{display: "grid", gap: "6px", padding: "8px 10px", borderRadius: "6px", border: "1px solid var(--line)"}}>
+      <div style={{display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px"}}>
+        <span style={{fontSize: "12px"}}>重绘幅度（Denoise）：<strong>{refineDenoise.toFixed(2)}</strong></span>
+        <div style={{display: "flex", gap: "4px"}}>
+          {([[0.25, "轻度保真"], [0.35, "平衡增细"], [0.45, "深度精修"]] as const).map(([val, label]) => (
+            <button key={val} type="button" style={{padding: "2px 7px", fontSize: "11px", opacity: Math.abs(refineDenoise - val) < 0.01 ? 1 : 0.72}} onClick={() => onRefineDenoise(val)}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <input aria-label="重绘幅度" type="range" min="0.15" max="0.70" step="0.05" value={refineDenoise} onChange={(e) => onRefineDenoise(Number(e.target.value))} />
+    </div>}
+  </div>}<footer><button ref={cancelRef} type="button" onClick={onCancel}>取消</button><button type="button" className="is-primary" disabled={busy} onClick={onSubmit}>{busy ? "正在加入…" : "加入队列"}</button></footer></section></div>, document.body); }

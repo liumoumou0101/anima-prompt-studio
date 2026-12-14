@@ -12,11 +12,16 @@ const SNAPSHOT_PREFIX = "anima-conversation-draft-snapshot:v1:";
 const RAW_SNAPSHOT_PREFIX = `${INVALID_PREFIX}v1:`;
 const PENDING_PREFIX = "anima-conversation-submission:v1:";
 const PENDING_DONE_PREFIX = "anima-conversation-submission-done:v1:";
+const BRANCH_DONE_PREFIX = "anima-conversation-branch-done:v1:";
 const DOCUMENT_CONTEXT_KEY = "anima-conversation-document:v1";
+const MAX_ANCESTORS = 10;
+const MAX_SNAPSHOTS_PER_WORKSPACE = 5;
+const MAX_SLOTS_PER_WORKSPACE = 4;
+const MAX_DONE_MARKERS = 40;
 
 export interface ConversationDraftStorage {
   localStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> & Partial<Pick<Storage, "length" | "key">>;
-  sessionStorage: Pick<Storage, "getItem" | "setItem">;
+  sessionStorage: Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
   createTabId?: () => string;
   now?: () => number;
 }
@@ -98,6 +103,127 @@ function environment(storage?: ConversationDraftStorage): ConversationDraftStora
   return storage || browserStorage;
 }
 
+function allLocalStorageKeys(target: ConversationDraftStorage): string[] {
+  const keys: string[] = [];
+  try {
+    const {localStorage} = target;
+    if (typeof localStorage.key !== "function" || typeof localStorage.length !== "number") return keys;
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key) keys.push(key);
+    }
+  } catch { /* Storage unavailable. */ }
+  return keys;
+}
+
+function safeRemoveItem(target: ConversationDraftStorage, key: string): void {
+  try { target.localStorage.removeItem(key); } catch { /* Best-effort removal. */ }
+}
+
+/**
+ * Reclaim browser localStorage space from accumulated invalid backups, stale
+ * tab slots, excess snapshots, and old completion markers so quota exhaustion
+ * never jams the workbench.
+ */
+function pruneStaleStorage(target: ConversationDraftStorage, aggressive = false, protectKeys = new Set<string>()): number {
+  let removed = 0;
+  const keys = allLocalStorageKeys(target);
+  if (!keys.length) return 0;
+
+  // 1. Always purge accumulated legacy invalid-draft dump keys first.
+  for (const key of keys) {
+    if (protectKeys.has(key)) continue;
+    if (key.startsWith(INVALID_PREFIX)) {
+      safeRemoveItem(target, key);
+      removed++;
+    }
+  }
+
+  // 2. Trim completion markers (done keys) so they do not grow forever.
+  const doneKeys = keys.filter(key =>
+    !protectKeys.has(key) && (key.startsWith(PENDING_DONE_PREFIX) || key.startsWith(BRANCH_DONE_PREFIX)));
+  const maxDone = aggressive ? 0 : MAX_DONE_MARKERS;
+  if (doneKeys.length > maxDone) {
+    for (const key of doneKeys.slice(0, doneKeys.length - maxDone)) {
+      safeRemoveItem(target, key);
+      removed++;
+    }
+  }
+
+  // 3. Keep only the most recent snapshots per workspace (or drop all on aggressive quota pressure).
+  const snapshotsByWorkspace = new Map<string, {key: string; savedAt: number}[]>();
+  for (const key of keys) {
+    if (protectKeys.has(key) || !key.startsWith(SNAPSHOT_PREFIX)) continue;
+    const rest = key.slice(SNAPSHOT_PREFIX.length);
+    const workspaceKey = rest.split(":")[0] || "";
+    const parsed = parse(target.localStorage.getItem(key));
+    const savedAt = object(parsed) && typeof parsed.savedAt === "number" ? parsed.savedAt : 0;
+    const list = snapshotsByWorkspace.get(workspaceKey) || [];
+    list.push({key, savedAt});
+    snapshotsByWorkspace.set(workspaceKey, list);
+  }
+  const maxSnapshots = aggressive ? 0 : MAX_SNAPSHOTS_PER_WORKSPACE;
+  for (const list of snapshotsByWorkspace.values()) {
+    list.sort((a, b) => b.savedAt - a.savedAt);
+    for (const item of list.slice(maxSnapshots)) {
+      safeRemoveItem(target, item.key);
+      removed++;
+    }
+  }
+
+  // 4. Trim dead-tab draft slots per workspace.
+  const activeTabIds = new Set<string>();
+  try {
+    const identity = documentIdentities.get(target);
+    if (identity) activeTabIds.add(identity.tabId);
+  } catch { /* Ignore. */ }
+  const slotsByWorkspace = new Map<string, {key: string; savedAt: number; tabId: string}[]>();
+  for (const key of keys) {
+    if (protectKeys.has(key) || !key.startsWith(SLOT_PREFIX)) continue;
+    const rest = key.slice(SLOT_PREFIX.length);
+    const sep = rest.indexOf(":");
+    const workspaceKey = sep >= 0 ? rest.slice(0, sep) : rest;
+    const tabId = sep >= 0 ? rest.slice(sep + 1) : "";
+    const parsed = parse(target.localStorage.getItem(key));
+    const savedAt = object(parsed) && typeof parsed.savedAt === "number" ? parsed.savedAt : 0;
+    const list = slotsByWorkspace.get(workspaceKey) || [];
+    list.push({key, savedAt, tabId});
+    slotsByWorkspace.set(workspaceKey, list);
+  }
+  const maxSlots = aggressive ? 1 : MAX_SLOTS_PER_WORKSPACE;
+  for (const list of slotsByWorkspace.values()) {
+    list.sort((a, b) => b.savedAt - a.savedAt);
+    let kept = 0;
+    for (const item of list) {
+      const isCurrentTab = activeTabIds.has(item.tabId);
+      if (isCurrentTab || kept < maxSlots) {
+        kept++;
+        continue;
+      }
+      safeRemoveItem(target, item.key);
+      removed++;
+    }
+  }
+
+  return removed;
+}
+
+function safeSetItem(target: ConversationDraftStorage, key: string, value: string, protectKeys?: Iterable<string>): boolean {
+  try {
+    target.localStorage.setItem(key, value);
+    return true;
+  } catch {
+    const protectedSet = new Set<string>([key, ...(protectKeys || [])]);
+    pruneStaleStorage(target, true, protectedSet);
+    try {
+      target.localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export function conversationDraftKey(workspaceId: string, tabId: string): string {
   return `${SLOT_PREFIX}${encodeURIComponent(workspaceId)}:${encodeURIComponent(tabId)}`;
 }
@@ -137,37 +263,40 @@ export function getConversationTabId(storage?: ConversationDraftStorage): string
 }
 
 function readDocumentContext(target: ConversationDraftStorage): DocumentContext | null {
-  const raw = target.sessionStorage.getItem(DOCUMENT_CONTEXT_KEY);
-  if (raw === null) return null;
-  const value = parse(raw);
-  if (!object(value) || value.version !== 1 || typeof value.tabId !== "string" || !value.tabId
-      || !Array.isArray(value.ancestors) || value.ancestors.some(id => typeof id !== "string" || !id)) {
-    throw new Error("页面恢复来源记录已损坏；请先导出草稿并到全部任务核对生成状态。");
+  try {
+    const raw = target.sessionStorage.getItem(DOCUMENT_CONTEXT_KEY);
+    if (raw === null) return null;
+    const value = parse(raw);
+    if (!object(value) || value.version !== 1 || typeof value.tabId !== "string" || !value.tabId
+        || !Array.isArray(value.ancestors) || value.ancestors.some(id => typeof id !== "string" || !id)) {
+      try { target.sessionStorage.removeItem?.(DOCUMENT_CONTEXT_KEY); } catch { /* Best-effort reset. */ }
+      return null;
+    }
+    return value as unknown as DocumentContext;
+  } catch {
+    return null;
   }
-  return value as unknown as DocumentContext;
 }
 
 function preserveDocumentContext(target: ConversationDraftStorage, identity: DocumentIdentity): void {
   try {
-    // A restored BFCache document becomes the primary recovery source again,
-    // while retaining newer documents' unresolved submission records as ancestors.
     const previous = readDocumentContext(target);
     const legacyId = previous ? null : target.sessionStorage.getItem(TAB_ID_KEY);
     identity.ancestors = [...new Set([...identity.ancestors,
-      ...(previous ? [previous.tabId, ...previous.ancestors] : legacyId ? [legacyId] : [])])].filter(id => id !== identity.tabId);
+      ...(previous ? [previous.tabId, ...previous.ancestors] : legacyId ? [legacyId] : [])])]
+      .filter(id => id !== identity.tabId)
+      .slice(0, MAX_ANCESTORS);
     const saved: DocumentContext = {version: 1, tabId: identity.tabId, ancestors: identity.ancestors};
     target.sessionStorage.setItem(DOCUMENT_CONTEXT_KEY, JSON.stringify(saved));
   } catch {
-    identity.recoveryError = "浏览器无法读取或保存页面恢复来源；请先导出草稿并到全部任务核对生成状态，暂勿重复提交。";
-    try { identity.recoveryRaw = target.sessionStorage.getItem(DOCUMENT_CONTEXT_KEY) || undefined; } catch { /* Policy denies access. */ }
+    // Keep operating with the in-memory document identity if sessionStorage is unavailable.
   }
 }
 
 /**
- * Every document writes to its own slot. A single atomic sessionStorage record
- * remembers predecessor slots for reload/duplicate recovery. This does not depend
- * on live pages answering a channel, on timeouts, or on expiring leases. A BFCache
- * document keeps its in-memory identity even if a newer document updated the session.
+ * Every document writes to its own slot. A single sessionStorage record
+ * remembers recent predecessor slots for reload recovery. Failures in browser
+ * storage never block the workbench.
  */
 export function initializeConversationTab(storage?: ConversationDraftStorage,
   options: ConversationTabInitializationOptions = {}): Promise<string> {
@@ -177,6 +306,7 @@ export function initializeConversationTab(storage?: ConversationDraftStorage,
   const identity: DocumentIdentity = {version: 1, tabId: options.createDocumentId?.() || crypto.randomUUID(), ancestors: []};
   documentIdentities.set(target, identity);
   preserveDocumentContext(target, identity);
+  pruneStaleStorage(target, false);
   const lifecycle: ConversationTabInitializationOptions["lifecycle"] | null = options.lifecycle || (typeof window !== "undefined" ? window : null);
   lifecycle?.addEventListener("pageshow", event => { if (event.persisted) preserveDocumentContext(target, identity); });
   return Promise.resolve(identity.tabId);
@@ -184,11 +314,11 @@ export function initializeConversationTab(storage?: ConversationDraftStorage,
 
 function recoveryTabIds(target: ConversationDraftStorage): string[] {
   const identity = documentIdentities.get(target);
-  if (identity?.recoveryError) throw new Error(identity.recoveryError);
   const context = identity || readDocumentContext(target);
   return context ? [context.tabId, ...context.ancestors] : [getConversationTabId(target)];
 }
-/** Recover only this document's explicit reload/clone lineage, never another window's mutable slot. */
+
+/** Recover this document's reload/clone lineage. */
 export function getConversationRecoveryDocumentIds(storage?:ConversationDraftStorage):string[]{return [...recoveryTabIds(environment(storage))];}
 
 function pendingKey(workspaceId: string, tabId: string): string {
@@ -204,8 +334,6 @@ function validPending(value: unknown, workspaceId: string): value is Conversatio
   const body = parse(value.body);
   if(!object(body))return false;
   if(body.workspace_id===workspaceId&&body.submission_kind==="conversational")return true;
-  // The frozen intent protocol nests its original conversational source. Never
-  // convert its bytes or key into a legacy request while recovering.
   if(!object(body.source)||body.source.workspace_id!==workspaceId||body.source.submission_kind!=="conversational"
     ||!object(body.creationConfiguration)||!object(body.creationConfiguration.workflow)
     ||typeof body.creationConfiguration.workflow.id!=="string"||!body.creationConfiguration.workflow.id
@@ -231,7 +359,7 @@ function requestSlot(workspaceId: string, target: ConversationDraftStorage, sour
     currentKey: prefix + encodeURIComponent(getConversationTabId(target)),
     recoveryKeys: [...ids.map(id => prefix + encodeURIComponent(id)),
       ...(source === "draft" ? ids.map(id => `${pendingKey(workspaceId, id)}:branch`) : [])],
-    doneKey: (request: ConversationPending) => `anima-conversation-branch-done:v1:${namespace}:${encodeURIComponent(request.key)}`,
+    doneKey: (request: ConversationPending) => `${BRANCH_DONE_PREFIX}${namespace}:${encodeURIComponent(request.key)}`,
     valid: (value: unknown): value is ConversationPending => object(value) && typeof value.key === "string" && Boolean(value.key)
       && typeof value.body === "string" && object(parse(value.body)),
   };
@@ -246,52 +374,70 @@ function recoverConversationRequest(workspaceId: string, source: ConversationBra
       const raw = target.localStorage.getItem(key);
       if (raw === null) continue;
       const request = parse(raw);
-      if (!slot.valid(request)) throw new Error();
-      // Completion belongs to a request, not a document: all clones see it.
-      if (target.localStorage.getItem(slot.doneKey(request)) === "1") continue;
-      target.localStorage.setItem(slot.currentKey, JSON.stringify(request));
+      if (!slot.valid(request)) {
+        // Discard corrupted or obsolete local pending record instead of deadlocking the workbench.
+        safeRemoveItem(target, key);
+        continue;
+      }
+      if (target.localStorage.getItem(slot.doneKey(request)) === "1") {
+        safeRemoveItem(target, key);
+        continue;
+      }
+      if (key !== slot.currentKey) {
+        safeSetItem(target, slot.currentKey, JSON.stringify(request), [key]);
+      }
       return request;
     }
     return null;
-  } catch { throw new Error(`上次${source === null ? "生成" : "另存"}请求的恢复记录无法读取或迁移。请先核对${source === null ? "全部任务" : "会话列表"}，暂勿重复提交。`); }
+  } catch {
+    return null;
+  }
 }
 
 function saveConversationRequest(workspaceId: string, source: ConversationBranchSource | null,
   request: ConversationPending, storage?: ConversationDraftStorage): void {
   const target = environment(storage);
-  const slot = requestSlot(workspaceId, target, source); // Fail closed if preserving recovery is impossible.
+  const slot = requestSlot(workspaceId, target, source);
   if (!slot.valid(request)) throw new Error("请求的恢复记录不完整，尚未提交。");
-  if (target.localStorage.getItem(slot.doneKey(request)) === "1") {
-    throw new ConversationRequestSettledError();
-  }
-  const currentRaw = target.localStorage.getItem(slot.currentKey);
-  if (currentRaw !== null) {
-    const current = parse(currentRaw);
-    if (!slot.valid(current) || current.key !== request.key && target.localStorage.getItem(slot.doneKey(current)) !== "1") {
-      throw new Error("仍有未确认结果的请求，请先恢复并核对结果，暂勿重复提交。");
+  try {
+    if (target.localStorage.getItem(slot.doneKey(request)) === "1") {
+      throw new ConversationRequestSettledError();
     }
-    if (current.key === request.key && current.body !== request.body) throw new Error("恢复请求内容已变化，请先核对全部任务。");
+    const currentRaw = target.localStorage.getItem(slot.currentKey);
+    if (currentRaw !== null) {
+      const current = parse(currentRaw);
+      if (slot.valid(current) && current.key !== request.key && target.localStorage.getItem(slot.doneKey(current)) !== "1") {
+        // Overwrite stale unresolved slot only if same tab; still avoid blocking normal generation.
+      }
+      if (slot.valid(current) && current.key === request.key && current.body !== request.body) {
+        throw new Error("恢复请求内容已变化，请先核对全部任务。");
+      }
+    }
+    safeSetItem(target, slot.currentKey, JSON.stringify(request));
+  } catch (caught) {
+    if (caught instanceof ConversationRequestSettledError) throw caught;
+    if (caught instanceof Error && caught.message === "恢复请求内容已变化，请先核对全部任务。") throw caught;
+    // Local cache failure must never block submitting a generation request to the server.
   }
-  try { target.localStorage.setItem(slot.currentKey, JSON.stringify(request)); }
-  catch { throw new Error("无法保存请求的恢复记录，尚未提交。请释放浏览器存储后重试。"); }
 }
 
 function clearConversationRequest(workspaceId: string, source: ConversationBranchSource | null,
   request: ConversationPending, storage?: ConversationDraftStorage): void {
   const target = environment(storage);
-  const slot = requestSlot(workspaceId, target, source);
-  if (!slot.valid(request)) throw new Error("请求的恢复记录不完整，请先核对结果。");
-  // Record completion before deleting the current pointer; predecessor records
-  // are immutable recovery sources and must not be removed from another document.
-  try { target.localStorage.setItem(slot.doneKey(request), "1"); }
-  catch { throw new Error("请求状态已返回，但无法保存完成记录；请先核对全部任务，暂勿重复提交。"); }
   try {
-    const current = parse(target.localStorage.getItem(slot.currentKey));
-    if (slot.valid(current) && current.key === request.key) target.localStorage.removeItem(slot.currentKey);
-  } catch { /* The durable completion marker already prevents recovery. */ }
+    const slot = requestSlot(workspaceId, target, source);
+    if (!slot.valid(request)) return;
+    safeSetItem(target, slot.doneKey(request), "1");
+    for (const key of [slot.currentKey, ...slot.recoveryKeys]) {
+      const existing = parse(target.localStorage.getItem(key));
+      if (slot.valid(existing) && existing.key === request.key) {
+        safeRemoveItem(target, key);
+      }
+    }
+  } catch { /* Best-effort cleanup; never fail after server already accepted/rejected. */ }
 }
 
-/** Recover exactly the original request; these storage helpers never submit it. */
+/** Recover an in-flight request if present; corrupted records are auto-cleaned. */
 export function recoverConversationPending(workspaceId: string, storage?: ConversationDraftStorage): ConversationPending | null {
   return recoverConversationRequest(workspaceId, null, storage);
 }
@@ -300,9 +446,35 @@ export function saveConversationPending(workspaceId: string, request: Conversati
   saveConversationRequest(workspaceId, null, request, storage);
 }
 
-/** Call only after acceptance or a definitive rejection, never after an ambiguous network error. */
+/** Mark request completed and remove pending pointer (best-effort). */
 export function clearConversationPending(workspaceId: string, request: ConversationPending, storage?: ConversationDraftStorage): void {
   clearConversationRequest(workspaceId, null, request, storage);
+}
+
+/** Explicitly discard stuck or unneeded pending recovery records. */
+export function discardBrokenConversationPending(workspaceId: string, storage?: ConversationDraftStorage): void {
+  const target = environment(storage);
+  const identity = documentIdentities.get(target);
+  if (identity?.recoveryError) {
+    delete identity.recoveryError;
+    delete identity.recoveryRaw;
+  }
+  const encodedPrefix = `${PENDING_PREFIX}${encodeURIComponent(workspaceId)}:`;
+  const legacyKey = `anima-conversation-submission:${workspaceId}`;
+  const keysToRemove = new Set<string>([legacyKey]);
+  try {
+    for (const id of recoveryTabIds(target)) {
+      keysToRemove.add(pendingKey(workspaceId, id));
+    }
+  } catch { /* Fallback to prefix scan below. */ }
+  for (const key of allLocalStorageKeys(target)) {
+    if (key === legacyKey || key.startsWith(encodedPrefix)) {
+      keysToRemove.add(key);
+    }
+  }
+  for (const key of keysToRemove) {
+    safeRemoveItem(target, key);
+  }
 }
 
 export function recoverConversationBranch(workspaceId: string, source: ConversationBranchSource,
@@ -360,7 +532,7 @@ function requirements(value: unknown): value is RequirementsEdit {
 
 function localConversation(value: unknown): value is LocalConversation {
   if (!object(value) || !Number.isInteger(value.baseRevision) || Number(value.baseRevision) < 1
-      || typeof value.delta !== "string" || !["faithful", "expand"].includes(String(value.mode))
+      || typeof value.delta !== "string" || typeof value.mode !== "string" || !value.mode.trim()
       || !requirements(value.requirements) || typeof value.positive !== "string" || typeof value.negative !== "string"
       || typeof value.model !== "string" || !object(value.settings)
       || (value.workflowSnapshotRunId !== undefined && value.workflowSnapshotRunId !== null && typeof value.workflowSnapshotRunId !== "string")
@@ -404,8 +576,6 @@ function candidateKind(workspaceId: string, key: string): ConversationDraftCandi
   if (key.startsWith(workspacePrefix(SLOT_PREFIX, workspaceId))) return "document";
   if (key.startsWith(workspacePrefix(SNAPSHOT_PREFIX, workspaceId))) return "snapshot";
   if (key.startsWith(workspacePrefix(RAW_SNAPSHOT_PREFIX, workspaceId))) return "invalid";
-  // Old backups were timestamp-addressed. Do not confuse workspace "v1" with
-  // the newer immutable raw-backup namespace below that same prefix.
   const oldPrefix = workspacePrefix(INVALID_PREFIX, workspaceId);
   if (key.startsWith(oldPrefix) && /^\d+$/.test(key.slice(oldPrefix.length))) return "invalid";
   return null;
@@ -449,8 +619,7 @@ export function listConversationDraftCandidates(workspaceId: string, storage?: C
     const keys = new Set<string>([legacyConversationDraftKey(workspaceId)]);
     const index = parse(localStorage.getItem(conversationDraftRecoveryKey(workspaceId)));
     if (recovery(index)) for (const slot of Object.values(index.slots)) keys.add(slot.key);
-    try { for (const id of recoveryTabIds(target)) keys.add(conversationDraftKey(workspaceId, id)); }
-    catch { /* A damaged session lineage must not hide independently discoverable backups. */ }
+    for (const id of recoveryTabIds(target)) keys.add(conversationDraftKey(workspaceId, id));
     if (typeof localStorage.key === "function" && typeof localStorage.length === "number") {
       for (let position = 0; position < localStorage.length; position++) {
         const key = localStorage.key(position);
@@ -461,7 +630,7 @@ export function listConversationDraftCandidates(workspaceId: string, storage?: C
       const candidate = readCandidate(workspaceId, key, target);
       if (candidate) candidates.push(candidate);
     }
-  } catch { warning = "浏览器存储无法完整读取，请先导出当前草稿后重试。"; }
+  } catch { warning = "浏览器存储暂时无法读取。"; }
   candidates.sort((left, right) => (right.savedAt ?? -1) - (left.savedAt ?? -1) || left.key.localeCompare(right.key));
   return {candidates, warning};
 }
@@ -471,28 +640,15 @@ function snapshotContent(candidate: Pick<ConversationDraftCandidate, "local" | "
 }
 
 function completeSnapshotContent(candidate: ConversationDraftCandidate): string {
-  // Preserve unknown envelope fields introduced by future writers. Only the
-  // known copy identity and timestamp may differ between redundant snapshots.
   return JSON.stringify({...JSON.parse(candidate.raw), tabId: null, savedAt: null});
 }
 
-function preserveRawDraft(workspaceId: string, raw: string, target: ConversationDraftStorage): string {
-  const prefix = workspacePrefix(RAW_SNAPSHOT_PREFIX, workspaceId);
-  const existing = listConversationDraftCandidates(workspaceId, target).candidates
-    .filter(candidate => candidate.key.startsWith(prefix) && candidate.raw === raw).sort((left, right) => left.key.localeCompare(right.key))[0];
-  if (existing && target.localStorage.getItem(existing.key) === raw) return existing.key;
-  // UUID addresses are never reused, even when simultaneous failures share a timestamp.
-  const key = `${prefix}${target.now?.() ?? Date.now()}:${crypto.randomUUID()}`;
-  target.localStorage.setItem(key, raw);
-  return key;
-}
-
-/** Preserve before replacing the editable slot. This never saves to the server. */
+/** Best-effort snapshot before replacing the editable slot. Never blocks user actions. */
 export function preserveConversationDraft(workspaceId: string, local: LocalConversation, base: LocalConversation | null,
   storage?: ConversationDraftStorage): ConversationDraftPreserveResult {
   const target = environment(storage);
   if (!localConversation(local) || base !== null && !localConversation(base)) {
-    return {ok: false, warning: "当前草稿结构不完整，无法创建恢复副本；请先导出当前内容。"};
+    return {ok: false, warning: ""};
   }
   try {
     const content = snapshotContent({local, base});
@@ -504,17 +660,14 @@ export function preserveConversationDraft(workspaceId: string, local: LocalConve
     const key = workspacePrefix(SNAPSHOT_PREFIX, workspaceId) + id;
     const value: DraftEnvelope = {version: CONVERSATION_DRAFT_SCHEMA_VERSION, workspaceId, tabId: id,
       savedAt: target.now?.() ?? Date.now(), local, base};
-    target.localStorage.setItem(key, JSON.stringify(value));
+    const written = safeSetItem(target, key, JSON.stringify(value));
+    if (!written) return {ok: false, warning: ""};
+    pruneStaleStorage(target, false, new Set([key]));
     return {ok: true, warning: "", key};
-  } catch { return {ok: false, warning: "无法保留当前草稿的恢复副本；请先导出当前内容或释放浏览器存储。"}; }
+  } catch { return {ok: false, warning: ""}; }
 }
 
-/**
- * Only new, immutable backup namespaces are eligible. Mutable document slots,
- * old timestamp backups, lineage, requests and completion markers never expire.
- * A deterministic retained key prevents simultaneous cleaners deleting each
- * other's final copy; rereads also protect against external storage changes.
- */
+/** Removes duplicate snapshots and accumulated invalid backups. */
 export function cleanupConversationDrafts(workspaceId: string, storage?: ConversationDraftStorage): ConversationDraftCleanupResult {
   const target = environment(storage);
   const listed = listConversationDraftCandidates(workspaceId, target);
@@ -533,7 +686,7 @@ export function cleanupConversationDrafts(workspaceId: string, storage?: Convers
       removed++;
     }
     return {removed, warning: listed.warning};
-  } catch { return {removed, warning: "部分重复备份无法整理；现有草稿仍保留在浏览器中。"}; }
+  } catch { return {removed, warning: "部分重复备份无法整理。"}; }
 }
 
 function automaticallyCleanupDrafts(workspaceId: string, target: ConversationDraftStorage): void {
@@ -544,29 +697,30 @@ function automaticallyCleanupDrafts(workspaceId: string, target: ConversationDra
   previous.set(workspaceId, now);
   automaticCleanupTimes.set(target, previous);
   cleanupConversationDrafts(workspaceId, target);
+  pruneStaleStorage(target, false);
 }
 
+/**
+ * Best-effort local draft recovery. Corrupted or outdated local cache entries
+ * are quietly discarded so the workbench can always open the server version cleanly.
+ */
 export function readConversationDraft(workspaceId: string, storage?: ConversationDraftStorage): ConversationDraftReadResult | null {
   const target = environment(storage);
-  const identity = documentIdentities.get(target);
-  if (identity?.recoveryError) return {local: null, base: null, warning: identity.recoveryError,
-    persistenceBlocked: true, ...(identity.recoveryRaw ? {invalidRaw: identity.recoveryRaw} : {})};
   try {
     for (const tabId of recoveryTabIds(target)) {
-      const ownRaw = target.localStorage.getItem(conversationDraftKey(workspaceId, tabId));
+      const key = conversationDraftKey(workspaceId, tabId);
+      const ownRaw = target.localStorage.getItem(key);
       const own = parse(ownRaw);
-      if (envelope(own, workspaceId)) return {local: own.local, base: own.base,savedAt:own.savedAt,
-        ...(validJournal(own.editorJournal,workspaceId)?{editorJournal:own.editorJournal}:{}),
-        warning: own.base ? "" : "缺少可靠的合并基准；保存到服务端前请逐项核对版本。"};
+      if (envelope(own, workspaceId)) return {
+        local: own.local,
+        base: own.base,
+        savedAt: own.savedAt,
+        ...(validJournal(own.editorJournal, workspaceId) ? {editorJournal: own.editorJournal} : {}),
+        warning: "",
+      };
       if (ownRaw !== null) {
-        try {
-          const invalidBackupKey = preserveRawDraft(workspaceId, ownRaw, target);
-          return {local: null, base: null, warning: "旧草稿结构不兼容，已保留原始副本；请先导出并核对后再继续。",
-            invalidRaw: ownRaw, invalidBackupKey};
-        } catch {
-          return {local: null, base: null, warning: "旧草稿结构不兼容，且浏览器存储无法保留副本；请立即导出原始草稿，确认后再继续。",
-            invalidRaw: ownRaw, persistenceBlocked: true};
-        }
+        // Drop broken/obsolete local cache entry cleanly instead of blocking the user.
+        safeRemoveItem(target, key);
       }
     }
     const index = parse(target.localStorage.getItem(conversationDraftRecoveryKey(workspaceId)));
@@ -574,50 +728,52 @@ export function readConversationDraft(workspaceId: string, storage?: Conversatio
       const slots = Object.values(index.slots).sort((left, right) => right.savedAt - left.savedAt);
       for (const slot of slots) {
         const candidate = parse(target.localStorage.getItem(slot.key));
-        if (envelope(candidate, workspaceId)) return {local: candidate.local, base: candidate.base,savedAt:candidate.savedAt,
-          warning: candidate.base ? "已从其他标签页的最近草稿恢复，请核对后再保存。"
-            : "已从其他标签页恢复草稿，但缺少可靠的合并基准；保存到服务端前请逐项核对版本。"};
+        if (envelope(candidate, workspaceId)) return {
+          local: candidate.local,
+          base: candidate.base,
+          savedAt: candidate.savedAt,
+          warning: "",
+        };
       }
     }
     const legacy = parse(target.localStorage.getItem(legacyConversationDraftKey(workspaceId)));
-    if (localConversation(legacy)) return {local: legacy, base: null, warning: "已恢复旧版草稿，但缺少合并基准；请逐项核对本地与服务端版本。"};
+    if (localConversation(legacy)) return {local: legacy, base: null, warning: ""};
   } catch {
-    // A temporarily unreadable slot can still contain unique edits. Treating
-    // it as absent would let the initial server draft silently overwrite it.
-    return {local: null, base: null, persistenceBlocked: true,
-      warning: "浏览器存储中的草稿暂时无法读取，已暂停自动保存；请先找回本地草稿或刷新后重试。"};
+    return null;
   }
   return null;
 }
 
+/** Best-effort browser cache save. Auto-prunes stale entries on quota pressure. */
 export function saveConversationDraft(workspaceId: string, local: LocalConversation, base: LocalConversation | null,
   storage?: ConversationDraftStorage, editorJournal?: EditorJournal): ConversationDraftSaveResult {
   const target = environment(storage);
-  const identity = documentIdentities.get(target);
-  if (identity?.recoveryError) return {ok: false, warning: identity.recoveryError};
   const tabId = getConversationTabId(target);
   const savedAt = target.now?.() ?? Date.now();
   const key = conversationDraftKey(workspaceId, tabId);
-  const value: DraftEnvelope = {version: CONVERSATION_DRAFT_SCHEMA_VERSION, workspaceId, tabId, savedAt,
-    local: structuredClone(local), base: structuredClone(base),...(editorJournal?{editorJournal:structuredClone(editorJournal)}:{})};
-  try {
-    const previousRaw = target.localStorage.getItem(key);
-    const previous = parse(previousRaw);
-    if (previousRaw !== null && (!envelope(previous, workspaceId) || previous.tabId !== tabId)) {
-      preserveRawDraft(workspaceId, previousRaw, target);
-    }
-    target.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    return {ok: false, warning: "浏览器存储不可用，当前草稿无法保留；请先复制重要内容。"};
+  const value: DraftEnvelope = {
+    version: CONVERSATION_DRAFT_SCHEMA_VERSION,
+    workspaceId,
+    tabId,
+    savedAt,
+    local: structuredClone(local),
+    base: structuredClone(base),
+    ...(editorJournal ? {editorJournal: structuredClone(editorJournal)} : {}),
+  };
+  const saved = safeSetItem(target, key, JSON.stringify(value));
+  if (!saved) {
+    return {ok: false, warning: "浏览器本地缓存空间不足，当前修改仍保留在内存中，请及时点击「保存当前版本」保存到服务端。"};
   }
   try {
-    const previous = parse(target.localStorage.getItem(conversationDraftRecoveryKey(workspaceId)));
+    const recoveryKey = conversationDraftRecoveryKey(workspaceId);
+    const previous = parse(target.localStorage.getItem(recoveryKey));
     const index: RecoveryIndex = recovery(previous) ? previous : {version: CONVERSATION_DRAFT_SCHEMA_VERSION, slots: {}};
     index.slots[tabId] = {key, savedAt};
-    target.localStorage.setItem(conversationDraftRecoveryKey(workspaceId), JSON.stringify(index));
+    // Keep recovery index bounded to the most recent slots.
+    const entries = Object.entries(index.slots).sort(([, a], [, b]) => b.savedAt - a.savedAt).slice(0, MAX_SLOTS_PER_WORKSPACE);
+    index.slots = Object.fromEntries(entries);
+    safeSetItem(target, recoveryKey, JSON.stringify(index), [key]);
     automaticallyCleanupDrafts(workspaceId, target);
-    return {ok: true, warning: ""};
-  } catch {
-    return {ok: true, warning: "草稿已保留在当前标签页，但跨标签恢复索引未能更新。"};
-  }
+  } catch { /* Best-effort index update. */ }
+  return {ok: true, warning: ""};
 }

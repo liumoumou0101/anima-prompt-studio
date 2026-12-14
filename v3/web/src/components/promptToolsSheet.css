@@ -1,8 +1,45 @@
+@keyframes sheetSlideIn {
+  from { opacity: 0.4; transform: translateX(28px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes sheetBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .prompt-tools { flex: 0 0 auto; min-width: 0; }
 .prompt-tools__toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
-.prompt-tools__toolbar > button { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: var(--panel-raised); font-size: 12px; cursor: pointer; }
-.prompt-tools__toolbar > button:hover { border-color: var(--accent); color: var(--text); }
-.prompt-tools__toolbar small { color: var(--accent); font-size: 11px; }
+.prompt-tools__toolbar > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--soft);
+  background: var(--panel-raised);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 150ms ease;
+}
+.prompt-tools__toolbar > button:hover:enabled {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  transform: translateY(-1px);
+}
+.prompt-tools__toolbar > button:active:enabled {
+  transform: scale(0.96);
+}
+.prompt-tools__toolbar small {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
 .prompt-tools__status { margin-top: 7px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .prompt-tools__status p { margin: 0; }
 .prompt-tools__status:empty { display: none; }
@@ -20,15 +57,23 @@ dialog.prompt-tools-sheet {
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-left: 1px solid var(--line-bright);
-  border-radius: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 14px 0 0 14px;
   color: var(--text);
   background: var(--panel);
   box-shadow: -24px 0 80px var(--shadow-color);
 }
 dialog.prompt-tools-sheet:not([open]) { display: none !important; }
-dialog.prompt-tools-sheet[open] { display: flex; flex-direction: column; }
-dialog.prompt-tools-sheet::backdrop { background: rgb(0 0 0 / 18%); }
+dialog.prompt-tools-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  animation: sheetSlideIn 210ms cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+dialog.prompt-tools-sheet::backdrop {
+  background: rgb(0 0 0 / 22%);
+  backdrop-filter: blur(2px);
+  animation: sheetBackdropIn 180ms ease;
+}
 dialog.prompt-tools-sheet [hidden] { display: none !important; }
 .prompt-tools-sheet__header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 16px; margin: 0; padding: 23px 24px 19px; border-bottom: 1px solid var(--line); }
 .prompt-tools-sheet__header p { margin: 0 0 5px; color: var(--muted); font-size: 11px; }

@@ -77,7 +77,7 @@ def test_strong_identity_cache_thirty_seconds_and_capabilities_nine_hundred(tmp_
     try:
         result = asyncio.run(probe(candidate, probe.clock() + 5, 0))
         assert result.identity_strength == 'strong'
-        now[0] += 29
+        now[0] += 179
         asyncio.run(probe(candidate, probe.clock() + 5, 0))
         assert sum(name == 'open' for name, _ in calls) == 1
         now[0] += 2

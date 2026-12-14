@@ -197,7 +197,7 @@ class GenerationIntentService:
                                  and confirmation.get('workflow_revision') == workflow['revision'] and confirmation.get('mapping_hash') == digest(mapping))
                     if evidence.identity_strength == 'weak':
                         # Filename maps cannot prove weights after an undetectable replacement.
-                        confirmed = confirmed and 0 <= time.time() - confirmation.get('confirmed_at', 0) <= 30
+                        confirmed = confirmed and 0 <= time.time() - confirmation.get('confirmed_at', 0) <= 1800
                         if not confirmed:
                             return False, ['resource_identity_unconfirmed']
                     if body['executionPolicy']['mode'] == 'auto' and not (mapping_current or confirmed):
@@ -253,7 +253,7 @@ class GenerationIntentService:
                         raise WorkbenchError('environment_changed', '接受前执行环境或资源映射已变化，请重新检查。')
                     evidence = progress.get('checked', {}).get(remote_id, {}).get('probe', {})
                     if self.manager and evidence.get('identity_strength') == 'weak' and not (
-                            0 <= time.time() - current.get('confirmation', {}).get('confirmed_at', 0) <= 30):
+                            0 <= time.time() - current.get('confirmation', {}).get('confirmed_at', 0) <= 1800):
                         raise WorkbenchError('resource_identity_unconfirmed', '当前环境的资源确认已过期，请重新确认映射。')
                     if self.manager and frozen is None:
                         profile = LoraCatalog(self.manager).profile(payload.workflow_profile_id, repository=locked_repository[0])

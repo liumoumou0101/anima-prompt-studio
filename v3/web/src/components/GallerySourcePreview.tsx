@@ -34,13 +34,13 @@ export function GallerySourcePreview({source}: {source: GallerySource}) {
 
   return <section className="workbench-image-results" aria-label="画廊来源图片">
     <header className="workbench-result-heading"><div><h2>画廊来源图</h2><p>{source.name}</p></div>
-      <button type="button" className="workbench-copy-original" disabled={copying || !source.path}
+      <button type="button" className={`workbench-copy-original${currentCopyResult && !currentCopyResult.error ? " is-copied" : ""}`} disabled={copying || !source.path}
         onClick={() => void copyOriginal()}><Copy size={16} aria-hidden="true" />{copying ? "复制中…" : "复制原图"}</button></header>
     {currentCopyResult && <p className="workbench-copy-feedback" role={currentCopyResult.error ? "alert" : "status"}>
       {currentCopyResult.error || "已复制原图文件，可粘贴到文件夹。"}</p>}
     <div className="workbench-image-stage"><figure className="workbench-image-frame">
       <button type="button" className="workbench-image-open" aria-label="放大查看来源原图" disabled={imageFailed}
-        onClick={() => setPreview(true)}><img src={src} alt={source.name} onError={() => setFailedPath(source.path)} /></button>
+        onClick={() => setPreview(true)}><img className="workbench-stage-img" src={src} alt={source.name} onError={() => setFailedPath(source.path)} /></button>
       <figcaption>来源原图 · {source.name}</figcaption></figure></div>
     {imageFailed && <p role="alert">来源原图读取失败，请检查图片文件是否仍可用。</p>}
     <div className="workbench-result-footer"><p className="workbench-results-note">{source.mode === "generation"
