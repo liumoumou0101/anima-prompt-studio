@@ -106,7 +106,7 @@ function AssetEditor({
             默认权重
             <input type="number" required step="any" min="-2" max="2" value={weight} onChange={e => setWeight(e.target.value)} />
           </label>
-          {family !== "moss" && (
+          {family !== "moss" && family !== "krea" && (
             <label>
               默认文本编码器权重
               <input type="number" step="any" min="-2" max="2" placeholder="跟随权重" value={clip} onChange={e => setClip(e.target.value)} />

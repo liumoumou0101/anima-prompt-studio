@@ -1,13 +1,14 @@
 import {useEffect, useRef, useState} from "react";
 import {useOutletContext} from "react-router-dom";
-import {isAnimaModel, MOSS_IMAGE_MODEL} from "./modelProfiles";
+import {isAnimaModel, isKreaModel, MOSS_IMAGE_MODEL} from "./modelProfiles";
 import type {ModelProfileOption, WorkspaceRecord} from "./types";
 
-export {isAnimaModel, MOSS_IMAGE_MODEL};
+export {isAnimaModel, isKreaModel, MOSS_IMAGE_MODEL};
 
-export function workbenchPathForModel(model: string, profiles?: ModelProfileOption[]): "/workbench" | "/moss" {
+export function workbenchPathForModel(model: string, profiles?: ModelProfileOption[]): "/workbench" | "/moss" | "/krea" {
   if (!model) throw new Error("缺少来源模型，无法确定应打开的工作台。");
   if (model === MOSS_IMAGE_MODEL) return "/moss";
+  if (isKreaModel(model, profiles)) return "/krea";
   if (isAnimaModel(model, profiles)) return "/workbench";
   throw new Error(`模型 ${model} 暂无对应工作台。`);
 }

@@ -1,0 +1,11 @@
+{
+  "id": "moody_krea2_mix_v3_uncensored_fp8",
+  "display_name": "Moody Krea 2 Mix v3 Uncensored (FP8)",
+  "family": "krea",
+  "variant": "turbo",
+  "positive_prefix": [],
+  "negative_prompt": [],
+  "negative_prompt_mode": "disabled",
+  "tag_separator": ", ",
+  "renderer_version": "krea-natural-v1"
+}

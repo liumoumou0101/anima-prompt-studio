@@ -1556,6 +1556,183 @@
   font-size: 12px;
 }
 
+@media (max-height: 760px) and (min-width: 951px), (max-width: 1360px) and (min-width: 951px) {
+  .conversation-workbench:has(.conversation-studio) {
+    padding: 5px 12px 6px;
+  }
+  .conversation-workbench:has(.conversation-studio) > .conversation-heading {
+    flex-wrap: nowrap;
+    gap: 6px 8px;
+    margin-bottom: 5px;
+    padding-bottom: 4px;
+  }
+  .conversation-workbench:has(.conversation-studio) .conversation-title h1 {
+    font-size: 16px;
+  }
+  .conversation-workbench:has(.conversation-studio) .conversation-session-select select {
+    max-width: 160px;
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+  .conversation-heading__context {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .conversation-heading__context .studio-context-controls {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .conversation-heading__context .studio-context-controls > label {
+    flex: 0 1 165px;
+    min-width: 105px;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .conversation-heading__context .studio-context-controls > label:nth-child(2) {
+    flex: 0 1 175px;
+    min-width: 110px;
+  }
+  .conversation-heading__context .studio-context-controls > label > select {
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+  .studio-condition-pill {
+    flex: 0 0 auto;
+    min-height: 28px;
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+  .conversation-workbench:has(.conversation-studio) .conversation-toolbar button {
+    min-height: 28px;
+    padding: 2px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .conversation-studio {
+    --studio-top: 44px;
+    grid-template-columns: minmax(340px, 0.98fr) minmax(340px, 1.02fr);
+    height: calc(100dvh - var(--studio-top) - 6px);
+    min-height: 380px;
+  }
+  .conversation-studio__context {
+    padding: 5px 10px;
+  }
+  .conversation-studio__editor-main {
+    padding: 8px 12px;
+  }
+  .conversation-studio__section-heading {
+    gap: 4px 8px;
+  }
+  .conversation-studio__section-heading h2 {
+    font-size: 15px;
+  }
+  .conversation-studio .prompt-tools__toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .conversation-studio .prompt-tools__toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .conversation-studio .prompt-tools__toolbar > button {
+    flex: 0 0 auto;
+    min-height: 24px;
+    padding: 2px 7px;
+    font-size: 11px;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .conversation-studio .prompt-tools__toolbar small {
+    padding: 0 4px;
+    font-size: 10px;
+  }
+  .conversation-studio__composer {
+    padding: 6px 12px;
+  }
+  .conversation-studio__composer .rewrite-mode {
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+  .conversation-studio__composer .rewrite-mode__options {
+    padding: 2px;
+  }
+  .conversation-studio__composer .rewrite-mode__choice {
+    min-height: 24px;
+    padding: 2px 8px;
+  }
+  .conversation-studio__composer .studio-bold-rewrite {
+    min-height: 24px;
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+  .conversation-studio__composer-row textarea {
+    min-height: 42px;
+    height: 46px;
+    max-height: 84px;
+    padding: 6px 8px;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .conversation-studio__buttons button {
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 12px;
+  }
+  .studio-llm-bar {
+    margin-top: 4px;
+    gap: 4px 6px;
+  }
+  .conversation-studio__generation {
+    padding: 5px 12px;
+  }
+  .conversation-studio .studio-generation-bar {
+    flex-wrap: nowrap;
+    gap: 6px 8px;
+  }
+  .conversation-studio .studio-generation-bar .execution-environment-control {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    gap: 4px 6px;
+  }
+  .conversation-studio .studio-generation-bar .execution-environment-control > label {
+    font-size: 11px;
+  }
+  .conversation-studio .studio-generation-bar .execution-environment-control > select {
+    flex: 1 1 110px;
+    min-width: 90px;
+    max-width: 170px;
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+  .conversation-studio .studio-generation-action {
+    gap: 6px;
+  }
+  .conversation-studio .studio-generation-action #conversation-generation-reason {
+    max-width: 115px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .conversation-studio__generation .studio-generation-bar button {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .conversation-studio__generation .studio-generation-bar .conversation-generate {
+    min-width: 96px;
+    padding-inline: 12px;
+  }
+  .conversation-studio__inspector-bar {
+    padding: 5px 10px;
+  }
+}
+
 @media (pointer: coarse) {
   .conversation-studio button { min-height: 44px; }
   .conversation-studio :is(input, textarea, select) { font-size: 16px; }

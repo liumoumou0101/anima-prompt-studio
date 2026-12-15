@@ -54,14 +54,20 @@ def test_library_start_creates_new_workspace_and_leaves_existing_untouched(conve
     ("anima_aesthetic_v1", (30, 4.0, "er_sde", "simple"), (896, 1152)),
     ("anima_aesthetic_v1_0", (30, 4.0, "er_sde", "simple"), (896, 1152)),
     ("anima_aesthetic_v1_1", (30, 4.0, "er_sde", "simple"), (896, 1152)),
-    ("anima_turbo_v1", (10, 1.0, "er_sde", "simple"), (896, 1152)),
-    ("anima_turbo_v1_1", (10, 1.0, "er_sde", "simple"), (896, 1152)),
+    ("anima_turbo_v1", (10, 1.0, "euler", "simple"), (896, 1152)),
+    ("anima_turbo_v1_1", (10, 1.0, "euler", "simple"), (896, 1152)),
+    ("anima_turbo_v1_2", (10, 1.0, "euler", "simple"), (896, 1152)),
+    ("anima_turbo_v1_2b", (10, 1.0, "euler", "simple"), (896, 1152)),
     ("anima_2_9b_preview_v1", (30, 4.0, "euler", "sgm_uniform"), (896, 1152)),
+    ("miaomiao_harem_anima_2_9b_beta_1_1", (35, 4.5, "er_sde", "normal"), (896, 1152)),
     ("animayume_v1_0_final", (30, 5.5, "euler_ancestral", "normal"), (896, 1152)),
     ("animayume_v1_5_base", (30, 5.5, "euler_ancestral", "normal"), (896, 1152)),
     ("miaomiao_harem_anima_v1_6", (30, 4.5, "euler", "normal"), (896, 1152)),
     ("wai_anima_v1_0", (28, 4.0, "er_sde", "simple"), (896, 1152)),
-    ("moss_image_sft_int8", (25, 2.5, "er_sde", "simple"), (1024, 1024)),
+    ("moss_image_sft_int8", (30, 3.0, "euler", "sgm_uniform"), (1024, 1024)),
+    ("krea2_turbo_int8", (8, 1.0, "euler", "simple"), (1024, 1024)),
+    ("krea2_raw_int8", (52, 3.5, "euler", "simple"), (1024, 1024)),
+    ("moody_krea2_mix_v3_uncensored_fp8", (8, 1.0, "euler", "simple"), (1024, 1024)),
 ])
 def test_reference_fresh_workspace_uses_selected_model_defaults(conversation_client, mode, model, sampling, size):
     client, calls = conversation_client

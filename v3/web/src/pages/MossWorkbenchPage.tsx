@@ -12,6 +12,7 @@ import type {
 import {editableRequirements, type ConversationRecord} from "../lib/conversation";
 import {LoraResources} from "../components/LoraResources";
 import {libraryPath, useLoraPreparation, type LibraryListing} from "../lib/loraLibrary";
+import {subscribeColabReconnected} from "../lib/colabReconnect";
 import {MOSS_IMAGE_MODEL as MODEL,workbenchPathForModel,workspaceUrl} from "../lib/workbenchRoute";
 import {mossWorkspacePrompt} from "../lib/mossWorkspacePrompt";
 import {
@@ -388,6 +389,16 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
       live = false;
       revision.current++;
     };
+  }, [remoteEnabled]);
+  useEffect(() => {
+    if (!remoteEnabled) return;
+    return subscribeColabReconnected(() => {
+      void apiRequest<GenerationTargetListResponse>("/api/v3/generation-targets")
+        .then((r) => {
+          if (mounted.current) setTargets(r.items);
+        })
+        .catch(() => undefined);
+    });
   }, [remoteEnabled]);
   useEffect(() => {
     const pending = draft.pending;

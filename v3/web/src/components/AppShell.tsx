@@ -1,11 +1,13 @@
 import {NavLink, Outlet, useLocation} from "react-router-dom";
 import {useState} from "react";
-import {BookBookmark, Bookmarks, BookOpenText, ChatCircleDots, GearSix, Hash, Images, ImageSquare, PaintBrush, TextAlignLeft, FlowArrow, DotsThree, CaretDown, Leaf} from "@phosphor-icons/react";
+import {BookBookmark, Bookmarks, BookOpenText, ChatCircleDots, GearSix, Hash, Images, ImageSquare, PaintBrush, TextAlignLeft, FlowArrow, DotsThree, CaretDown, Leaf, Sparkle, PlugsConnected} from "@phosphor-icons/react";
 import type {BootstrapResponse} from "../lib/types";
 import {AppearanceControls} from "./AppearanceControls";
+import {QuickColabReconnectModal} from "./QuickColabReconnectModal";
 
 const primaryNav = [
   {to: "/moss", icon: Leaf, label: "MOSS 工作台", title: "MOSS 工作台 · 结构化分块提示词创作"},
+  {to: "/krea", icon: Sparkle, label: "Krea 2 工作台", title: "Krea 2 工作台 · 12B DiT 官方 Turbo/Raw 与去限制版生图"},
   {to: "/workbench", icon: ChatCircleDots, label: "工作台", title: "工作台 · Anima 对话式提示词与生图"},
   {to: "/novel", icon: BookOpenText, label: "小说拆景", title: "小说拆景 · 从长篇小说提取高光场景并转提示词"},
   {to: "/references", icon: BookBookmark, label: "参考案例", title: "参考案例"},
@@ -23,6 +25,7 @@ const toolNav = [
 
 export function AppShell({bootstrap}: {bootstrap: BootstrapResponse}) {
   const [expanded, setExpanded] = useState(() => {try {return localStorage.getItem("anima-navigation-expanded") === "true";} catch {return false;}});
+  const [reconnectOpen, setReconnectOpen] = useState(false);
   const location = useLocation();
   const isToolActive = toolNav.some(item => location.pathname.startsWith(item.to));
   return (
@@ -50,6 +53,17 @@ export function AppShell({bootstrap}: {bootstrap: BootstrapResponse}) {
           </details>
         </nav>
         <div className="shell-appearance"><AppearanceControls compact /></div>
+        {bootstrap.features.remote_generation && (
+          <button
+            type="button"
+            className="nav-item nav-item--reconnect"
+            aria-label="快速重连 Colab"
+            title="快速重连 Colab · 粘贴一次自动更新连接并刷新云端模型"
+            onClick={() => setReconnectOpen(true)}
+          >
+            <span className="nav-glyph" aria-hidden="true"><PlugsConnected size={20} /></span><span>重连 Colab</span>
+          </button>
+        )}
         <NavLink to="/settings" className={({isActive}) => `nav-item nav-item--settings${isActive ? " is-active" : ""}`} aria-label="设置">
           <span className="nav-glyph" aria-hidden="true"><GearSix size={20} /></span><span>设置</span>
         </NavLink>
@@ -60,6 +74,7 @@ export function AppShell({bootstrap}: {bootstrap: BootstrapResponse}) {
       </aside>
       {/* Keep this outlet mounted in the same position across all appearances. */}
       <main className="main-stage" id="main-content" tabIndex={-1}><Outlet context={bootstrap.model_profile_options} /></main>
+      <QuickColabReconnectModal open={reconnectOpen} onClose={() => setReconnectOpen(false)} />
     </div>
   );
 }

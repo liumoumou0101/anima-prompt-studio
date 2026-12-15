@@ -17,7 +17,13 @@ MODEL_PROFILES = {
     "anima-aesthetic-v1.1": "anima_aesthetic_v1_1",
     "anima-turbo-v1.0": "anima_turbo_v1",
     "anima-turbo-v1.1": "anima_turbo_v1_1",
+    "anima-turbo-v1.2": "anima_turbo_v1_2",
+    "anima-turbo-v1.2b": "anima_turbo_v1_2b",
     "anima-2.9b-preview-v1": "anima_2_9b_preview_v1",
+    "miaomiaoharem-29bbeta11": "miaomiao_harem_anima_2_9b_beta_1_1",
+    "krea2-turbo-int8": "krea2_turbo_int8",
+    "krea2-raw-int8": "krea2_raw_int8",
+    "moodykrea2mix-v3": "moody_krea2_mix_v3_uncensored_fp8",
 }
 
 IMPORT_LOCK_TIMEOUT_SECONDS = 5.0

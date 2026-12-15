@@ -245,17 +245,17 @@ class ExampleStore:
         provenance = item.get("provenance") or {}
         return provenance.get("reference_metadata") or {}
 
-    def list(self, *, q="", origin=None, limit=40, cursor=None,
+    def list(self, *, q="", collection=None, origin=None, limit=40, cursor=None,
              model=None, artist=None, lora_dependency=None, content=None):
         pack = self.official.current()
         pack_stamp = None if pack is None else sha256(json.dumps(dump(pack[1]), sort_keys=True).encode()).hexdigest()
-        official = [] if pack is None or origin not in (None, "official") else [self.official.record(pack[0], pack[1], item)
+        official = [] if pack is None or collection == "mine" or origin not in (None, "official") else [self.official.record(pack[0], pack[1], item)
             for item in pack[2] if q.casefold() in item.title.casefold() and not model and not artist
             and lora_dependency in (None, "unknown") and content in (None, "unknown")]
         official.sort(key=lambda item: item["id"])
         pack_status = {"ready": False} if pack is None else {"ready": True, "id": pack[1].pack_id, "count": len(pack[2])}
         normalized_artist = artist.strip().lstrip("@").casefold().replace(" ", "_") if artist else None
-        filters = [q, origin, model, normalized_artist, lora_dependency, content]
+        filters = [q, origin, model, normalized_artist, lora_dependency, content, collection]
         user_where = """deleted_at IS NULL
                 AND instr(lower(json_extract(payload_json,'$.title') || ' ' ||
                     coalesce(json_extract(payload_json,'$.notes.user_notes'),'') || ' ' ||
@@ -272,6 +272,10 @@ class ExampleStore:
                      '$.provenance.reference_metadata.content_level'),'unknown')=?)"""
         user_params = (q, origin, origin, model, model, model, normalized_artist, normalized_artist,
                        lora_dependency, lora_dependency, content, content)
+        if collection == "reference":
+            user_where += " AND json_extract(payload_json,'$.origin') IN ('official','research_import')"
+        elif collection == "mine":
+            user_where += " AND coalesce(json_extract(payload_json,'$.origin'),'') NOT IN ('official','research_import')"
         with self.connect() as db:
             db.execute("BEGIN")
             version = db.execute("SELECT revision FROM example_catalog_revision WHERE id=1").fetchone()[0]

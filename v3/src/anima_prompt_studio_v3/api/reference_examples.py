@@ -28,12 +28,27 @@ from ..storage.reference_examples import (
 )
 
 
+def _default_recipe_id_for_model(model_profile: str) -> str:
+    from ..core.generation_recipes import build_workflow_recipe_contract
+    from ..core.model_versions import workflow_models
+    from ..runtime.packaged_workflows import packaged_workflow_profiles, workflow_catalog_manifest
+
+    manifest = workflow_catalog_manifest().get("templates", {})
+    candidates = [wf for wf in packaged_workflow_profiles() if model_profile in workflow_models(wf)]
+    candidates.sort(key=lambda wf: (manifest.get(wf.id, {}).get("tier") != "baseline", wf.id))
+    if not candidates:
+        return "stable_baseline"
+    return str(build_workflow_recipe_contract(candidates[0]).get("default_recipe_id") or "stable_baseline")
+
+
 def _fresh_generation_settings(model_profile):
     """Model defaults apply only to new prompt/requirements-based workspaces."""
     defaults = V3RuntimeProfiles().profiles.get(model_profile)
     if defaults is None:
         return WorkbenchGenerationSettings()
+    recipe_id = _default_recipe_id_for_model(model_profile)
     settings = WorkbenchGenerationSettings(
+        preset_id=recipe_id,
         steps=defaults.steps, cfg=defaults.cfg,
         sampler=defaults.sampler, scheduler=defaults.scheduler,
         width=defaults.default_width, height=defaults.default_height, aspect="custom",
@@ -42,7 +57,7 @@ def _fresh_generation_settings(model_profile):
               ("steps", "cfg", "sampler", "scheduler", "width", "height", "batch_size")}
     configuration = CreationConfiguration(
         modelProfile=model_profile, workflow={"id": "", "revision": ""},
-        baseRecipeId=settings.preset_id, recipeValues={**values, "seed": "-1"},
+        baseRecipeId=recipe_id, recipeValues={**values, "seed": "-1"},
         parameterOverrides={}, resourceRequirements=[], seedMode="random",
     )
     return settings.model_copy(update={"creation_configuration": configuration})
@@ -222,6 +237,7 @@ def register_reference_routes(app, workspace_db, require_session):
 
     @app.get(prefix, dependencies=dependencies)
     def list_examples(q: str = Query(default="", max_length=200),
+                      collection: Literal["reference", "mine"] | None = None,
                       origin: Literal["upload", "session_pin", "gallery_keep", "grok_dump", "official", "research_import"] | None = None,
                       model: str | None = Query(default=None, max_length=200),
                       artist: str | None = Query(default=None, max_length=200),
@@ -229,7 +245,7 @@ def register_reference_routes(app, workspace_db, require_session):
                       content: Literal["safe", "sensitive", "nsfw", "explicit", "unknown"] | None = None,
                       limit: int = Query(default=40, ge=1, le=100),
                       cursor: str | None = Query(default=None, max_length=2000)):
-        return store.list(q=q, origin=origin, limit=limit, cursor=cursor,
+        return store.list(q=q, collection=collection, origin=origin, limit=limit, cursor=cursor,
             model=model, artist=artist, lora_dependency=lora_dependency, content=content)
 
     @app.get(prefix + "/facets", dependencies=dependencies)

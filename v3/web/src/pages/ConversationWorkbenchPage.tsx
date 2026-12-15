@@ -41,6 +41,7 @@ import {ConversationStudioView} from "../components/ConversationStudioView";
 import {ConflictPanel, LayerRequirementsEditor, PendingSubmissionPanel, WorkbenchHeader} from "../components/ConversationWorkbenchSections";
 import {LoraResources} from "../components/LoraResources";
 import {useLoraPreparation} from "../lib/loraLibrary";
+import {subscribeColabReconnected} from "../lib/colabReconnect";
 import {RewriteModeSelector} from "../components/RewriteModeSelector";
 import {WorkbenchHistory} from "../components/WorkbenchHistory";
 import {WorkbenchImageResults} from "../components/WorkbenchImageResults";
@@ -407,6 +408,15 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     }).catch(caught => {if (!signal.aborted && mounted.current) setError((caught as Error).message);});
     return () => {controller.abort();invalidateEditor();if(checkpointTimer.current)clearTimeout(checkpointTimer.current);mounted.current = false; opening.current++;};
   }, [remoteEnabled, requestedWorkspace, transferRetry]);
+
+  useEffect(() => {
+    if (!remoteEnabled) return;
+    return subscribeColabReconnected(() => {
+      void apiRequest<GenerationTargetListResponse>("/api/v3/generation-targets")
+        .then(result => { if (mounted.current) setTargets(result.items); })
+        .catch(() => undefined);
+    });
+  }, [remoteEnabled]);
 
   useEffect(() => {
     if (!requestedTransfer || !initialLoaded || busy || pending || conflict || transferAttempt.current === requestedTransfer) return;

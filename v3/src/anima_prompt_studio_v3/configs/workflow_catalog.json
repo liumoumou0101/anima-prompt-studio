@@ -1,6 +1,6 @@
 {
   "schema": "anima-workflow-catalog/1",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "source": "ANIMA Prompt Studio maintained ComfyUI integration templates",
   "license": "GPL-3.0-only",
   "scope": "Graph definitions only. Model weights and custom nodes are installed separately under their own licenses.",
@@ -88,6 +88,42 @@
       "tier": "experimental",
       "model": "moss_image_sft_int8",
       "lora_extension": "moss_merge_model_only"
+    },
+    "v3_anima_turbo_v1_2": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "anima_turbo_v1_2",
+      "lora_extension": "anima_before_shift"
+    },
+    "v3_anima_turbo_v1_2b": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "anima_turbo_v1_2b",
+      "lora_extension": "anima_before_shift"
+    },
+    "v3_miaomiao_harem_anima_2_9b_beta_1_1": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "miaomiao_harem_anima_2_9b_beta_1_1",
+      "lora_extension": "anima_before_sampler"
+    },
+    "v3_krea2_turbo_int8": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "krea2_turbo_int8",
+      "lora_extension": "krea_model_only"
+    },
+    "v3_krea2_raw_int8": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "krea2_raw_int8",
+      "lora_extension": "krea_model_only"
+    },
+    "v3_moody_krea2_mix_v3_uncensored_fp8": {
+      "version": "1.0.0",
+      "tier": "baseline",
+      "model": "moody_krea2_mix_v3_uncensored_fp8",
+      "lora_extension": "krea_model_only"
     }
   },
   "lora_extensions": {
@@ -162,6 +198,19 @@
       "loader": "LoraLoaderModelOnly",
       "model_source": [
         "12",
+        0
+      ],
+      "model_targets": [
+        {
+          "node_id": "7",
+          "input": "model"
+        }
+      ]
+    },
+    "krea_model_only": {
+      "loader": "LoraLoaderModelOnly",
+      "model_source": [
+        "1",
         0
       ],
       "model_targets": [

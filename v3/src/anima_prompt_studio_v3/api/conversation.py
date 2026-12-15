@@ -228,8 +228,10 @@ class ConversationService:
             self.store.check_editor_context(request.workspace_id, *context)
 
         draft = deepcopy(record["draft"])
-        if draft.get("model_profile") == "moss_image_sft_int8":
-            raise WorkbenchError("unsupported_model_family", "MOSS 请使用独立工作台，不支持 ANIMA 对话编译。")
+        from ..core.model_versions import is_non_anima_model
+        if is_non_anima_model(draft.get("model_profile")):
+            label = "MOSS" if draft.get("model_profile") == "moss_image_sft_int8" else "Krea 2"
+            raise WorkbenchError("unsupported_model_family", f"{label} 请使用独立工作台，不支持 ANIMA 对话编译。")
 
         syncing = request.task == "sync_requirements"
         bold = request.task == "bold_rewrite"

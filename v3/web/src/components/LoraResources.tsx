@@ -129,7 +129,7 @@ export function LoraResources({
 
   const fixed = target?.lora_extension_supported === false || (target?.lora_extension_supported == null && target?.workflow_origin === "user");
   const ordered = !fixed && !frozen;
-  const requiresExplicitModelScope = model === "anima_2_9b_preview_v1";
+  const requiresExplicitModelScope = model === "anima_2_9b_preview_v1" || model === "miaomiao_harem_anima_2_9b_beta_1_1";
   const choices = assets.filter(
     a =>
       a.valid &&

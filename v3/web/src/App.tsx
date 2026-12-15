@@ -1,4 +1,5 @@
 import {MossWorkbenchPage} from "./pages/MossWorkbenchPage";
+import {KreaWorkbenchPage} from "./pages/KreaWorkbenchPage";
 import {useEffect, useState} from "react";
 import {Navigate, Route, Routes} from "react-router-dom";
 import {apiRequest, ApiClientError, initializeApp} from "./lib/api";
@@ -92,6 +93,7 @@ export default function App() {
           <Route path="workbench" element={<ConversationWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="workbench/conversation" element={<ConversationWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="moss" element={<MossWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
+          <Route path="krea" element={<KreaWorkbenchPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="novel" element={<NovelStudioPage modelProfiles={bootstrap.model_profile_options} remoteEnabled={Boolean(bootstrap.features.remote_generation)} />} />
           <Route path="direct" element={<DirectWorkbenchEntry />} />
           <Route path="tags" element={<TagSearchPage />} />

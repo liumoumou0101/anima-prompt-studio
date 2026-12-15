@@ -44,7 +44,7 @@ class LoraPresetWrite(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=120)
-    family: Literal["anima", "moss", "sdxl", "unknown"] = "anima"
+    family: Literal["anima", "moss", "krea", "sdxl", "unknown"] = "anima"
     model_profile_id: str = Field(default="", max_length=120)
     workflow_profile_id: str = Field(default="", max_length=120)
     loras: list[LoraPresetEntry] = Field(min_length=1, max_length=16)
@@ -57,10 +57,12 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _infer_family_from_model(model_profile_id: str) -> Literal["anima", "moss", "sdxl", "unknown"]:
+def _infer_family_from_model(model_profile_id: str) -> Literal["anima", "moss", "krea", "sdxl", "unknown"]:
     lowered = (model_profile_id or "").casefold()
     if lowered.startswith("moss"):
         return "moss"
+    if "krea" in lowered:
+        return "krea"
     if "anima" in lowered or "yume" in lowered or "miaomiao" in lowered or "wai" in lowered:
         return "anima"
     if "sdxl" in lowered or "illustrious" in lowered:

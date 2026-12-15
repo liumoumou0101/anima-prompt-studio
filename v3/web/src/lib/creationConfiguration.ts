@@ -3,10 +3,39 @@ import {CORE_PARAMETER_KEYS, isDefaultGenerationSettings, legacyGenerationValues
 import {schemaForTarget, validateParameter} from "./workflowParameterSchema";
 export type {CreationConfiguration, ExecutionPolicy} from "./types";
 
-function baselineForTarget(target?: GenerationTarget) {
+// Authoritative offline fallback baselines aligned with backend V3RuntimeProfiles & generation_recipes.py.
+const OFFLINE_MODEL_BASELINES: Record<string, {baseRecipeId: string; values: Record<string, number | string>}> = {
+  moss_image_sft_int8: {baseRecipeId: "moss_baseline", values: {width: 1024, height: 1024, steps: 30, cfg: 3.0, sampler: "euler", scheduler: "sgm_uniform"}},
+  krea2_turbo_int8: {baseRecipeId: "krea2_turbo_baseline", values: {width: 1024, height: 1024, steps: 8, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  krea2_raw_int8: {baseRecipeId: "krea2_raw_official", values: {width: 1024, height: 1024, steps: 52, cfg: 3.5, sampler: "euler", scheduler: "simple"}},
+  moody_krea2_mix_v3_uncensored_fp8: {baseRecipeId: "krea2_moody_baseline", values: {width: 1024, height: 1024, steps: 8, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  anima_base_v1: {baseRecipeId: "stable_baseline", values: {width: 896, height: 1152, steps: 30, cfg: 4.0, sampler: "er_sde", scheduler: "simple"}},
+  anima_aesthetic_v1: {baseRecipeId: "stable_baseline", values: {width: 896, height: 1152, steps: 30, cfg: 4.0, sampler: "er_sde", scheduler: "simple"}},
+  anima_aesthetic_v1_0: {baseRecipeId: "stable_baseline", values: {width: 896, height: 1152, steps: 30, cfg: 4.0, sampler: "er_sde", scheduler: "simple"}},
+  anima_aesthetic_v1_1: {baseRecipeId: "stable_baseline", values: {width: 896, height: 1152, steps: 30, cfg: 4.0, sampler: "er_sde", scheduler: "simple"}},
+  anima_turbo_v1: {baseRecipeId: "turbo_standard", values: {width: 896, height: 1152, steps: 10, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  anima_turbo_v1_1: {baseRecipeId: "turbo_v11_baseline", values: {width: 896, height: 1152, steps: 10, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  anima_turbo_v1_2: {baseRecipeId: "turbo_v12_baseline", values: {width: 896, height: 1152, steps: 10, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  anima_turbo_v1_2b: {baseRecipeId: "turbo_v12b_baseline", values: {width: 896, height: 1152, steps: 10, cfg: 1.0, sampler: "euler", scheduler: "simple"}},
+  animayume_v1_0_final: {baseRecipeId: "yume_creator", values: {width: 896, height: 1152, steps: 30, cfg: 5.5, sampler: "euler_ancestral", scheduler: "normal"}},
+  animayume_v1_5_base: {baseRecipeId: "yume15_creator", values: {width: 896, height: 1152, steps: 30, cfg: 5.5, sampler: "euler_ancestral", scheduler: "normal"}},
+  anima_2_9b_preview_v1: {baseRecipeId: "anima29_creator", values: {width: 896, height: 1152, steps: 30, cfg: 4.0, sampler: "euler", scheduler: "sgm_uniform"}},
+  miaomiao_harem_anima_2_9b_beta_1_1: {baseRecipeId: "miaomiao_29b_creator", values: {width: 896, height: 1152, steps: 35, cfg: 4.5, sampler: "er_sde", scheduler: "normal"}},
+  miaomiao_harem_anima_v1_6: {baseRecipeId: "miaomiao_creator", values: {width: 896, height: 1152, steps: 30, cfg: 4.5, sampler: "euler", scheduler: "normal"}},
+  wai_anima_v1_0: {baseRecipeId: "wai_baseline", values: {width: 896, height: 1152, steps: 28, cfg: 4.0, sampler: "er_sde", scheduler: "simple"}},
+};
+
+function baselineForTarget(target?: GenerationTarget, modelProfile?: string) {
   const schema = schemaForTarget(target);
   const recipe = target?.generation_recipes?.find(item=>item.id===target.default_recipe_id) || target?.generation_recipes?.[0];
   const recipeValues = Object.fromEntries(schema.fields.map(field=>[field.key,field.default]));
+  if (!target && modelProfile && OFFLINE_MODEL_BASELINES[modelProfile]) {
+    const offline = OFFLINE_MODEL_BASELINES[modelProfile];
+    for (const [key, value] of Object.entries(offline.values)) {
+      if (schema.fields.some(field=>field.key===key)) recipeValues[key] = value;
+    }
+    return {baseRecipeId: offline.baseRecipeId, recipeValues, workflow: {id: "", revision: ""}};
+  }
   for (const [key,value] of Object.entries(recipe?.parameters || {})) {
     if (schema.fields.some(field=>field.key===key)) recipeValues[key]=value;
   }
@@ -14,11 +43,11 @@ function baselineForTarget(target?: GenerationTarget) {
 }
 
 export function rebaseConfiguration(current: CreationConfiguration, target?: GenerationTarget): CreationConfiguration {
-  return {...current,...baselineForTarget(target)};
+  return {...current,...baselineForTarget(target, current.modelProfile)};
 }
 
 function newModelConfiguration(modelProfile: string, target?: GenerationTarget): CreationConfiguration {
-  return {modelProfile,...baselineForTarget(target),parameterOverrides:{},resourceRequirements:[],seedMode:"random"};
+  return {modelProfile,...baselineForTarget(target, modelProfile),parameterOverrides:{},resourceRequirements:[],seedMode:"random"};
 }
 
 export function configurationFromSettings(

@@ -30,6 +30,7 @@
 .app-shell[data-navigation="compact"] .primary-nav > .nav-item > span:not(.nav-glyph),
 .app-shell[data-navigation="compact"] .nav-more > summary > span:not(.nav-glyph),
 .app-shell[data-navigation="compact"] .nav-item--settings > span:not(.nav-glyph),
+.app-shell[data-navigation="compact"] .nav-item--reconnect > span:not(.nav-glyph),
 .app-shell[data-navigation="compact"] .sidebar-status > div {
   position: absolute;
   width: 1px;
@@ -40,7 +41,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.app-shell[data-navigation="compact"] :is(.primary-nav > .nav-item, .nav-more > summary, .nav-item--settings) {
+.app-shell[data-navigation="compact"] :is(.primary-nav > .nav-item, .nav-more > summary, .nav-item--settings, .nav-item--reconnect) {
   justify-content: center;
   padding-inline: 8px;
 }
@@ -223,6 +224,152 @@
   .studio-generation-bar > :is(div, .conversation-actions) { width: 100%; }
   .studio-generation-bar :is(select, input) { max-width: 155px; }
   .studio-generation-bar .conversation-generate { flex: 1 1 100%; }
+}
+@media (max-height: 780px) and (min-width: 901px) {
+  .app-shell[data-navigation="compact"] { --navigation-width: 60px; }
+  .app-shell[data-navigation="expanded"] { --navigation-width: 162px; }
+  .app-shell[data-navigation] > .sidebar {
+    padding: 6px 8px 6px;
+    gap: 3px;
+    max-height: 100dvh;
+    overflow: hidden;
+  }
+  .app-shell[data-navigation] .brand { min-height: 28px; margin-bottom: 1px; }
+  .app-shell[data-navigation] .navigation-toggle { min-height: 24px; padding: 2px 6px; font-size: 11px; }
+  .app-shell[data-navigation] .primary-nav {
+    gap: 1px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .app-shell[data-navigation] .primary-nav::-webkit-scrollbar { display: none; }
+  .app-shell[data-navigation] .nav-item { min-height: 27px; padding-block: 3px; font-size: 12px; }
+  .app-shell[data-navigation] .shell-appearance { padding-top: 4px; }
+  .app-shell[data-navigation] .appearance-controls--compact select { min-height: 26px; padding: 2px 4px; font-size: 11px; }
+  .app-shell[data-navigation] .sidebar-status { padding-top: 3px; font-size: 11px; }
+}
+.nav-item--reconnect {
+  width: 100%;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+.nav-item--reconnect:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.quick-reconnect-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / .42);
+  backdrop-filter: blur(2px);
+}
+.quick-reconnect-modal {
+  width: min(560px, 100%);
+  max-height: min(90dvh, 680px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-bright);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 24px 64px rgb(0 0 0 / .35);
+  overflow: hidden;
+}
+.quick-reconnect-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.quick-reconnect-modal__header h2 { margin: 0 0 4px; font-size: 17px; }
+.quick-reconnect-modal__header p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.quick-reconnect-modal__header > button { min-height: 30px; padding: 4px 10px; font-size: 12px; flex: 0 0 auto; }
+.quick-reconnect-modal__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px;
+  overflow: auto;
+}
+.quick-reconnect-modal__target { display: grid; gap: 8px; }
+.quick-reconnect-modal__target label,
+.quick-reconnect-modal__field { display: grid; gap: 6px; margin: 0; font-size: 12px; color: var(--muted); }
+.quick-reconnect-modal__target :is(select, input),
+.quick-reconnect-modal__field :is(textarea, input) {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line-bright);
+  border-radius: 7px;
+  background: var(--input-bg, var(--panel));
+  color: var(--text);
+  font-size: 13px;
+}
+.quick-reconnect-modal__primary-row { display: flex; }
+.quick-reconnect-primary {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.quick-reconnect-modal__detected {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.quick-reconnect-modal__error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.quick-reconnect-modal__success {
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.quick-reconnect-modal__success strong { display: block; color: var(--accent); font-size: 13px; margin-bottom: 4px; }
+.quick-reconnect-modal__success p { margin: 2px 0; color: var(--text); }
+.quick-reconnect-modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.quick-reconnect-modal__footer button { min-height: 34px; padding: 6px 14px; font-size: 13px; border-radius: 7px; }
+.quick-reconnect-submit {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
 }
 @media (pointer: coarse) {
   .app-shell[data-navigation] :is(.nav-item, .navigation-toggle) { min-height: 44px; }

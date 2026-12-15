@@ -69,8 +69,10 @@ class AnimaCandidateRequest(ApiModel):
     @model_validator(mode="before")
     @classmethod
     def reject_other_families(cls, data):
-        if isinstance(data, dict) and data.get("model_profile") == "moss_image_sft_int8":
-            raise ValueError("MOSS 不支持 ANIMA 标签候选，请使用独立工作台。")
+        from ..core.model_versions import is_non_anima_model
+        if isinstance(data, dict) and is_non_anima_model(data.get("model_profile")):
+            label = "MOSS" if data.get("model_profile") == "moss_image_sft_int8" else "Krea 2"
+            raise ValueError(f"{label} 不支持 ANIMA 标签候选，请使用独立工作台。")
         return data
 
 

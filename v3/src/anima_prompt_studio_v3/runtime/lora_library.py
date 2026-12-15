@@ -47,6 +47,8 @@ def _infer_family_from_path(relative_path: str) -> str:
         return 'anima'
     if top == 'moss' or 'moss' in top:
         return 'moss'
+    if top == 'krea' or 'krea' in top:
+        return 'krea'
     if top in {'sdxl', 'illustrious'} or 'sdxl' in top or 'illustrious' in top:
         return 'sdxl'
     return 'unknown'
@@ -227,7 +229,7 @@ class LoraLibrary:
         remote_file_name(sha256)
         if set(payload) - EDITABLE:
             raise ValueError('只允许编辑 LoRA 资料。')
-        if payload.get('family', 'unknown') not in {'anima', 'moss', 'sdxl', 'unknown'}:
+        if payload.get('family', 'unknown') not in {'anima', 'moss', 'krea', 'sdxl', 'unknown'}:
             raise ValueError('模型系列无效。')
         for field in ('weight', 'clip_weight'):
             value = payload.get(field)
@@ -274,6 +276,7 @@ def validate_library_resources(database, model_profile, resources):
     """Validate newly requested library selections; frozen jobs use their saved graph."""
     library = LoraLibrary(database)
     family = ('moss' if model_profile.startswith('moss') else
+              'krea' if 'krea' in model_profile.lower() else
               'anima' if 'anima' in model_profile.lower() else
               'sdxl' if any(word in model_profile.lower() for word in ('sdxl', 'illustrious')) else None)
     for resource in resources:
@@ -291,8 +294,8 @@ def validate_library_resources(database, model_profile, resources):
             raise ResourceUnavailable('incompatible_model', '请先在 LoRA 库中确认这个文件的适用模型系列。')
         if record['family'] != family or (record['model_profiles'] and model_profile not in record['model_profiles']):
             raise ResourceUnavailable('incompatible_model', '所选 LoRA 的声明适用模型与当前底模不一致。')
-        if model_profile == 'anima_2_9b_preview_v1' and model_profile not in record['model_profiles']:
+        if model_profile in {'anima_2_9b_preview_v1', 'miaomiao_harem_anima_2_9b_beta_1_1'} and model_profile not in record['model_profiles']:
             raise ResourceUnavailable(
                 'incompatible_model',
-                'Anima 2.9B 为 40 层扩展结构，旧版 28 层 Anima LoRA 不兼容；仅当 LoRA 在资料库中明确勾选适用 Anima 2.9B 时才允许加载。',
+                'Anima 2.9B 为 40 层扩展结构，旧版 28 层 Anima LoRA 不兼容；仅当 LoRA 在资料库中明确勾选适用对应 Anima 2.9B 模型时才允许加载。',
             )

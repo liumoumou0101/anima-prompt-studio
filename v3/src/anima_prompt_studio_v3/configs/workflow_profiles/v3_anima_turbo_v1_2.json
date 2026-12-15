@@ -1,0 +1,177 @@
+{
+  "id": "v3_anima_turbo_v1_2",
+  "display_name": "ANIMA Turbo v1.2 · 基础版",
+  "api_workflow": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "anima-turbo-v1.2.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "模型加载 UNET Loader"
+      }
+    },
+    "2": {
+      "class_type": "ModelSamplingAuraFlow",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "shift": 3.0
+      },
+      "_meta": {
+        "title": "采样偏移 ModelSamplingAuraFlow"
+      }
+    },
+    "3": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen_3_06b_base.safetensors",
+        "type": "stable_diffusion",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "文本编码器加载 CLIP Loader"
+      }
+    },
+    "4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "3",
+          0
+        ],
+        "text": ""
+      },
+      "_meta": {
+        "title": "正向提示词 CLIP Text Encode"
+      }
+    },
+    "5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "3",
+          0
+        ],
+        "text": ""
+      },
+      "_meta": {
+        "title": "负向提示词 CLIP Text Encode"
+      }
+    },
+    "6": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 896,
+        "height": 1152,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "空潜空间 Empty Latent"
+      }
+    },
+    "7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "2",
+          0
+        ],
+        "positive": [
+          "4",
+          0
+        ],
+        "negative": [
+          "5",
+          0
+        ],
+        "latent_image": [
+          "6",
+          0
+        ],
+        "seed": 0,
+        "steps": 10,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0
+      },
+      "_meta": {
+        "title": "采样器 KSampler"
+      }
+    },
+    "8": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_vae.safetensors"
+      },
+      "_meta": {
+        "title": "VAE加载 VAE Loader"
+      }
+    },
+    "9": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "7",
+          0
+        ],
+        "vae": [
+          "8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE解码 VAE Decode"
+      }
+    },
+    "10": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "9",
+          0
+        ],
+        "filename_prefix": "v3_anima_turbo_v1_2"
+      },
+      "_meta": {
+        "title": "保存图片 Save Image"
+      }
+    }
+  },
+  "bindings": {
+    "positive_prompt": {"node_id": "4", "input_name": "text"},
+    "negative_prompt": {"node_id": "5", "input_name": "text"},
+    "checkpoint": {"node_id": "1", "input_name": "unet_name"},
+    "text_encoder": {"node_id": "3", "input_name": "clip_name"},
+    "text_encoder_type": {"node_id": "3", "input_name": "type"},
+    "vae": {"node_id": "8", "input_name": "vae_name"},
+    "model_shift": {"node_id": "2", "input_name": "shift"},
+    "seed": {"node_id": "7", "input_name": "seed"},
+    "steps": {"node_id": "7", "input_name": "steps"},
+    "cfg": {"node_id": "7", "input_name": "cfg"},
+    "sampler": {"node_id": "7", "input_name": "sampler_name"},
+    "scheduler": {"node_id": "7", "input_name": "scheduler"},
+    "width": {"node_id": "6", "input_name": "width"},
+    "height": {"node_id": "6", "input_name": "height"},
+    "batch_size": {"node_id": "6", "input_name": "batch_size"},
+    "filename_prefix": {"node_id": "10", "input_name": "filename_prefix"}
+  },
+  "workflow_kind": "txt2img_basic",
+  "lora_slots": [],
+  "compatible_model_profiles": [
+    "anima_turbo_v1_2"
+  ],
+  "runtime_assets": {
+    "checkpoint": "anima-turbo-v1.2.safetensors",
+    "text_encoder": "qwen_3_06b_base.safetensors",
+    "text_encoder_type": "stable_diffusion",
+    "vae": "qwen_image_vae.safetensors",
+    "model_shift": 3.0
+  },
+  "source_path": "packaged://anima-official/v3_anima_turbo_v1_2",
+  "notes": "官方 2026-12 新版 ANIMA Turbo v1.2；推荐 8-12 步、CFG 1、euler + simple，偏向开箱直出画质与稳定性。"
+}

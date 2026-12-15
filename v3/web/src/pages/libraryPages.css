@@ -14,8 +14,14 @@
 .library-page img, .library-reference img { filter: none; mix-blend-mode: normal; opacity: 1; }
 
 /* Reference browser: images first, with a same-page details column when selected. */
+.library-reference .reference-collection-tabs { display: flex; gap: 24px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.library-reference .reference-collection-tabs [role=tab] { min-height: 46px; margin-bottom: -1px; padding: 10px 4px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 16px; font-weight: 600; }
+.library-reference .reference-collection-tabs [role=tab][aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
+.library-reference .reference-collection-tabs [role=tab]:hover:not(:disabled) { color: var(--text); background: var(--accent-soft); }
+.library-reference .reference-collection-tabs [role=tab]:disabled { opacity: .65; cursor: not-allowed; }
+.library-reference .reference-collection-caption { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
 .library-reference.reference-library { min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; }
-.library-reference > fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.library-reference > div > fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .library-reference summary { cursor: pointer; font-size: 14px; font-weight: 600; padding-block: 8px; }
 .library-reference label { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }
 .library-reference label:has(input[type=checkbox]) { display: flex; align-items: center; gap: 8px; }
@@ -67,7 +73,7 @@
 .library-reference .reference-start-actions { display: grid; gap: 10px; margin: 16px 0; padding: 16px 0; border-block: 1px solid var(--line); }
 .library-reference .reference-start-actions p { margin: 0; }
 .library-reference .reference-start-actions button:first-of-type:enabled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.library-reference > [role=status] { color: var(--text); padding: 10px 12px; background: var(--accent-soft); border-left: 3px solid var(--accent); }
+.library-reference > div > [role=status] { color: var(--text); padding: 10px 12px; background: var(--accent-soft); border-left: 3px solid var(--accent); }
 
 /* Artist catalogue uses source images; absent samples remain explicit. */
 .library-page .artist-lab-hero { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 16px 24px; padding: 0 0 20px; border: 0; border-bottom: 1px solid var(--line); background: transparent; }

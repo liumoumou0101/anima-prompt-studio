@@ -52,6 +52,11 @@
 .moss-modes input { width: auto; margin: 0; accent-color: var(--accent); }
 .moss-style-modes { padding-left: 14px; border-left: 1px solid var(--line); align-items: center; }
 .moss-style-select { min-height: 34px; padding: 5px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 13px; }
+.krea-inline-select { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.krea-inline-select > select { max-width: 240px; }
+.krea-aspect-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.krea-aspect-chips > button { min-height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--soft); font-size: 12px; line-height: 1.2; white-space: nowrap; }
+.krea-aspect-chips > button.is-selected { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .moss-mj-panel { display: flex; flex-direction: column; gap: 14px; }
 .moss-mj-block { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
 .moss-mj-block strong { font-size: 13px; }
@@ -112,6 +117,39 @@
   .moss-prompt-field > textarea { min-height: 140px; }
   .moss-modes label { padding: 6px 8px; font-size: 12px; }
   .moss-dock { padding: 9px 18px; }
+}
+@media (max-height: 760px) and (min-width: 1024px), (max-width: 1360px) and (min-width: 1024px) {
+  .moss-workbench { gap: 6px; padding: 6px 14px 8px; }
+  .moss-header { gap: 8px 14px; }
+  .moss-header h1 { font-size: 17px; line-height: 1.3; }
+  .moss-header-actions > button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+  .moss-tools { gap: 6px 10px; padding: 7px 14px; }
+  .moss-modes { gap: 5px; }
+  .moss-modes label { padding: 4px 8px; font-size: 12px; }
+  .moss-style-modes { padding-left: 10px; }
+  .moss-style-select { min-height: 30px; padding: 3px 8px; font-size: 12px; }
+  .krea-inline-select > select { max-width: 200px; }
+  .krea-aspect-chips > button { min-height: 28px; padding: 3px 7px; font-size: 11px; }
+  .moss-card { padding: 10px 14px; gap: 8px; overflow: auto; }
+  .moss-card-heading { min-height: 24px; gap: 6px 10px; }
+  .moss-card-heading h2 { font-size: 15px; }
+  .moss-result-tabs { padding-bottom: 6px; }
+  .moss-result-tabs > button { padding: 5px 10px; font-size: 12px; }
+  .moss-prompt-field { gap: 6px; font-size: 12px; }
+  .moss-workbench textarea { padding: 9px 11px; font-size: 14px; line-height: 1.65; }
+  .moss-prompt-field > textarea { min-height: 100px; }
+  .moss-output-actions { min-height: 28px; gap: 6px 10px; }
+  .moss-output-actions button { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+  .moss-dock { padding: 7px 14px; }
+  .moss-dock-status { max-height: 64px; }
+  .moss-dock-controls { gap: 6px 12px; }
+  .moss-environment { flex: 0 1 250px; min-width: 160px; }
+  .moss-environment .execution-environment-control > select { min-height: 30px; padding: 4px 8px; }
+  .moss-condition-summary { font-size: 11px; white-space: nowrap; }
+  .moss-dock-actions { gap: 6px; }
+  .moss-dock-actions > [role=status] { max-width: 200px; font-size: 11px; line-height: 1.35; }
+  .moss-dock-actions > button { min-height: 34px; padding: 5px 12px; font-size: 12px; }
+  .moss-dock-actions .moss-generate { min-width: 116px; }
 }
 @media (max-width: 1023px) {
   .moss-header > div { gap: 4px 8px; }

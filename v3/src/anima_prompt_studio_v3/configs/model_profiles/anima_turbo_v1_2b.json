@@ -1,0 +1,11 @@
+{
+  "id": "anima_turbo_v1_2b",
+  "display_name": "ANIMA Turbo v1.2b",
+  "family": "anima",
+  "variant": "turbo",
+  "positive_prefix": [],
+  "negative_prompt": [],
+  "negative_prompt_mode": "disabled",
+  "tag_separator": ", ",
+  "renderer_version": "anima-renderer-v1"
+}

@@ -231,3 +231,17 @@ it("keeps an explicitly supplied fixed 64-bit seed and batch in a newly initiali
   expect(config.parameterOverrides).toMatchObject({seed:"9223372036854775807",batch_size:3});
   expect(resolveConfiguration(config,target.parameter_schema).values).toMatchObject({seed:"9223372036854775807",batch_size:3});
 });
+
+it("uses each known model's recommended baseline when switching models offline without a live target",()=>{
+  const turboConfig=configurationFromSettings(defaultGenerationSettings(),"anima_turbo_v1_2",undefined,{initialize:true});
+  expect(turboConfig.recipeValues).toMatchObject({steps:10,cfg:1,sampler:"euler",scheduler:"simple",width:896,height:1152});
+  const base=configurationFromSettings({...defaultGenerationSettings(),creation_configuration:turboConfig},"anima_base_v1");
+  expect(base.recipeValues).toMatchObject({steps:30,cfg:4,sampler:"er_sde",scheduler:"simple",width:896,height:1152});
+  expect(base.parameterOverrides).toEqual({});
+  const anima29b=configurationFromSettings({...defaultGenerationSettings(),creation_configuration:turboConfig},"anima_2_9b_preview_v1");
+  expect(anima29b.recipeValues).toMatchObject({steps:30,cfg:4,sampler:"euler",scheduler:"sgm_uniform"});
+  const miaomiao29b=configurationFromSettings({...defaultGenerationSettings(),creation_configuration:turboConfig},"miaomiao_harem_anima_2_9b_beta_1_1");
+  expect(miaomiao29b.recipeValues).toMatchObject({steps:35,cfg:4.5,sampler:"er_sde",scheduler:"normal"});
+  const kreaRaw=configurationFromSettings({...defaultGenerationSettings(),creation_configuration:turboConfig},"krea2_raw_int8");
+  expect(kreaRaw.recipeValues).toMatchObject({steps:52,cfg:3.5,sampler:"euler",scheduler:"simple",width:1024,height:1024});
+});

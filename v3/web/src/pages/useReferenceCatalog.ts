@@ -1,7 +1,8 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {ApiClientError, apiRequest} from "../lib/api";
 
-export type ReferenceCatalogFilters = {q: string; origin?: string; model?: string; artist?: string; dependency?: string; contentLevel?: string};
+export type ReferenceCollection = "reference" | "mine";
+export type ReferenceCatalogFilters = {q: string; collection?: ReferenceCollection; origin?: string; model?: string; artist?: string; dependency?: string; contentLevel?: string};
 export type ReferenceCatalogPage<T> = {items: T[]; next_cursor: string | null; official_pack: {ready: boolean}; total: number};
 export type ReferenceCatalogError = {message: string; phase: "first" | "more"; cursorConflict: boolean};
 
@@ -15,10 +16,11 @@ function normalizedPage<T>(value: ReferenceCatalogPage<T>): ReferenceCatalogPage
 
 export function useReferenceCatalog<T extends {id: string}>({enabled, filters}: {enabled: boolean; filters: ReferenceCatalogFilters}) {
   const paramsString = useMemo(() => new URLSearchParams({q: filters.q, limit: "20",
+    ...(filters.collection ? {collection: filters.collection} : {}),
     ...(filters.origin ? {origin: filters.origin} : {}), ...(filters.model ? {model: filters.model} : {}),
     ...(filters.artist ? {artist: filters.artist} : {}), ...(filters.dependency ? {lora_dependency: filters.dependency} : {}),
     ...(filters.contentLevel ? {content: filters.contentLevel} : {})}).toString(),
-  [filters.q, filters.origin, filters.model, filters.artist, filters.dependency, filters.contentLevel]);
+  [filters.q, filters.collection, filters.origin, filters.model, filters.artist, filters.dependency, filters.contentLevel]);
   const [page, setPageState] = useState<ReferenceCatalogPage<T> | null>(null);
   const [loadingFirst, setLoadingFirst] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);

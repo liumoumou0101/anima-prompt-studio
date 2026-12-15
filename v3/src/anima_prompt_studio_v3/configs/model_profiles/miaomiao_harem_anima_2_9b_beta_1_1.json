@@ -1,0 +1,11 @@
+{
+  "id": "miaomiao_harem_anima_2_9b_beta_1_1",
+  "display_name": "MiaoMiao Harem ANIMA 2.9B Beta 1.1",
+  "family": "anima",
+  "variant": "community",
+  "positive_prefix": [],
+  "negative_prompt": [],
+  "negative_prompt_mode": "enabled",
+  "tag_separator": ", ",
+  "renderer_version": "anima-renderer-v1"
+}

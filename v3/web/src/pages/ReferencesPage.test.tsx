@@ -65,12 +65,12 @@ it("auto-applies all five selects and clears them without a search click", async
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async url => new Response(JSON.stringify(String(url).endsWith("/facets") ? {models: ["anima-base-v1.0"], artists: ["sample_artist"]} : String(url).includes("?") ? {items: [example], next_cursor: null, official_pack: {ready: true}} : example)));
   mount();
   await screen.findByRole("option", {name: "@sample_artist"});
-  fireEvent.change(screen.getByLabelText("案例来源"), {target: {value: "research_import"}});
+  fireEvent.change(screen.getByLabelText("案例来源"), {target: {value: "gallery_keep"}});
   fireEvent.change(screen.getByLabelText("参考模型"), {target: {value: "anima-base-v1.0"}});
   fireEvent.change(screen.getByLabelText("参考画师"), {target: {value: "sample_artist"}});
   fireEvent.change(screen.getByLabelText("LoRA 依赖"), {target: {value: "unknown"}});
   fireEvent.change(screen.getByLabelText("内容标记"), {target: {value: "safe"}});
-  await waitFor(() => expect(fetchMock.mock.calls.some(call => String(call[0]).includes("origin=research_import&model=anima-base-v1.0&artist=sample_artist&lora_dependency=unknown&content=safe"))).toBe(true));
+  await waitFor(() => expect(fetchMock.mock.calls.some(call => String(call[0]).includes("origin=gallery_keep&model=anima-base-v1.0&artist=sample_artist&lora_dependency=unknown&content=safe"))).toBe(true));
   fireEvent.click(screen.getByRole("button", {name: "清除筛选"}));
   await waitFor(() => {
     const listCalls = fetchMock.mock.calls.map(call => String(call[0])).filter(url => url.includes("reference-examples?"));
@@ -97,15 +97,15 @@ it("keeps selected unsaved edits while an automatic filter request is pending an
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async url => {
     const value = String(url);
     if (value.endsWith("/facets")) return new Response(JSON.stringify({models: [], artists: []}));
-    if (value.includes("origin=research_import")) return filtered;
+    if (value.includes("origin=gallery_keep")) return filtered;
     if (value.includes("?")) return new Response(JSON.stringify({items: [example], next_cursor: null, official_pack: {ready: true}, total: 1}));
     return new Response(JSON.stringify(example));
   });
   mount();
   const notes = await screen.findByLabelText("我的笔记");
   fireEvent.change(notes, {target: {value: "筛选期间未保存"}});
-  fireEvent.change(screen.getByLabelText("案例来源"), {target: {value: "research_import"}});
-  await waitFor(() => expect(fetchMock.mock.calls.some(call => String(call[0]).includes("origin=research_import"))).toBe(true));
+  fireEvent.change(screen.getByLabelText("案例来源"), {target: {value: "gallery_keep"}});
+  await waitFor(() => expect(fetchMock.mock.calls.some(call => String(call[0]).includes("origin=gallery_keep"))).toBe(true));
   expect(notes).toHaveValue("筛选期间未保存");
   resolveFiltered(new Response(JSON.stringify({items: [], next_cursor: null, official_pack: {ready: true}, total: 0})));
   await screen.findByText("没有符合当前筛选的案例。");

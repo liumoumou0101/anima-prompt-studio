@@ -27,7 +27,7 @@ from ..runtime.workflow_catalog import TTL, WorkflowCatalog, fingerprint
 class LoraEdit(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    family: Literal['anima', 'moss', 'sdxl', 'unknown'] | None = None
+    family: Literal['anima', 'moss', 'krea', 'sdxl', 'unknown'] | None = None
     model_profiles: list[str] | None = Field(default=None, max_length=100)
     trigger_words: list[str] | None = Field(default=None, max_length=32)
     weight: float | None = Field(default=None, ge=-2, le=2)
@@ -49,7 +49,7 @@ class LoraPresetFromGalleryRequest(BaseModel):
 class LoraPresetFromWorkflowRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str = Field(min_length=1, max_length=120)
-    family: Literal['anima', 'moss', 'sdxl', 'unknown'] = 'anima'
+    family: Literal['anima', 'moss', 'krea', 'sdxl', 'unknown'] = 'anima'
     model_profile_id: str = Field(default='', max_length=120)
     workflow_profile_id: str = Field(default='', max_length=120)
     workflow: dict[str, Any]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .moss import MossPromptAssistRequest, assist_prompt
+from .krea import KreaPromptAssistRequest, assist_krea_prompt
 
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -496,7 +497,8 @@ def create_api_runtime(
         try:
             profile = profiles.get(model_profile)
             if profile.family != "anima":
-                raise ApiError(422, "unsupported_model_family", "MOSS 不支持 ANIMA 标签候选，请使用 MOSS 工作台。")
+                label = "MOSS" if profile.family == "moss" else profile.family.upper()
+                raise ApiError(422, "unsupported_model_family", f"{label} 不支持 ANIMA 标签候选，请使用 {label} 工作台。")
         except KeyError as exc:
             raise ApiError(
                 422,
@@ -988,6 +990,13 @@ def create_api_runtime(
             return await assist_prompt(payload)
         except RuntimeError as exc:
             raise ApiError(502, "moss_assistance_failed", str(exc), retryable=True) from None
+
+    @app.post(f"{API_PREFIX}/krea/prompt-assist", dependencies=[Depends(require_session)])
+    async def krea_prompt_assist(payload: KreaPromptAssistRequest) -> dict[str, object]:
+        try:
+            return await assist_krea_prompt(payload)
+        except RuntimeError as exc:
+            raise ApiError(502, "krea_assistance_failed", str(exc), retryable=True) from None
 
     @app.post(f"{API_PREFIX}/workbench/prompt", dependencies=[Depends(require_session)])
     async def generate_workbench_prompt(payload: PromptGenerateRequest) -> dict[str, object]:
@@ -2248,7 +2257,8 @@ def create_api_runtime(
         from .workspace_store import WorkspaceCreateConflictError, WorkspaceIdempotencyKeyError
         try:
             draft = payload.draft
-            if draft.model_profile == "moss_image_sft_int8":
+            from ..core.model_versions import is_non_anima_model
+            if is_non_anima_model(draft.model_profile):
                 explicit = draft.generation_settings.model_dump(mode="json", exclude_unset=True)
                 draft = draft.model_copy(update={"generation_settings": source_generation_settings(draft.model_profile, explicit)})
             return store.create(

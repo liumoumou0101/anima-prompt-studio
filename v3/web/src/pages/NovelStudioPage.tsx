@@ -178,7 +178,7 @@ export function NovelStudioPage({
   }, []);
 
   const animaModels = useMemo(() => {
-    const filtered = modelProfiles.filter(item => item.family !== "moss");
+    const filtered = modelProfiles.filter(item => !item.family || item.family === "anima");
     if (filtered.length) return filtered;
     return [
       {id: "anima_turbo_v1_1", display_name: "ANIMA Turbo v1.1", family: "anima", variant: "turbo"},

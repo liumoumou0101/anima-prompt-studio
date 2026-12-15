@@ -93,9 +93,11 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
     model_profiles = set(workflow_models(workflow))
     workflow_label = f"{workflow.id} {workflow.display_name}".lower()
     is_turbo_v11 = "anima_turbo_v1_1" in model_profiles
+    is_turbo_v12 = bool(model_profiles & {"anima_turbo_v1_2", "anima_turbo_v1_2b"})
     is_yume = "animayume_v1_0_final" in model_profiles
     is_miaomiao = "miaomiao_harem_anima_v1_6" in model_profiles
-    is_turbo = bool(model_profiles & {"anima_turbo_v1", "anima_turbo_v1_1"})
+    is_miaomiao_29b = "miaomiao_harem_anima_2_9b_beta_1_1" in model_profiles
+    is_turbo = bool(model_profiles & {"anima_turbo_v1", "anima_turbo_v1_1", "anima_turbo_v1_2", "anima_turbo_v1_2b"})
     is_dmdx = "dmdx" in workflow_label or (
         "anima_turbo_v1" in model_profiles and template.steps <= 4
     )
@@ -149,6 +151,29 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
             default_recipe_id = "moss_baseline"
             recipes = [baseline_recipe, mj_recipe, official_recipe, fast_recipe]
             stages = [{"id": "base", "display_name": "MOSS 单阶段", **baseline.model_dump(mode="json")}]
+    elif "krea2_raw_int8" in model_profiles:
+        default_recipe_id = "krea2_raw_official"
+        official = RecipeParameters(steps=52, cfg=3.5, sampler="euler", scheduler="simple")
+        fast = RecipeParameters(steps=30, cfg=3.5, sampler="euler", scheduler="simple")
+        recipes = [
+            _recipe("krea2_raw_official", "Krea 2 Raw 官方基线", "baseline", official, "52 步、CFG 3.5、euler + simple；原生 shift 1.15，适合完整底模精绘与 LoRA 叠加。", "workflow_template"),
+            _recipe("krea2_raw_fast", "30 步快速对照", "speed", fast, "30 步、CFG 3.5、euler + simple；用于快速构图试探。", "experimental"),
+        ]
+        stages = [{"id": "base", "display_name": "Krea 2 Raw 单阶段", **official.model_dump(mode="json")}]
+    elif model_profiles & {"krea2_turbo_int8", "moody_krea2_mix_v3_uncensored_fp8"}:
+        is_moody = "moody_krea2_mix_v3_uncensored_fp8" in model_profiles
+        default_recipe_id = "krea2_moody_baseline" if is_moody else "krea2_turbo_baseline"
+        baseline = RecipeParameters(steps=8, cfg=1.0, sampler="euler", scheduler="simple")
+        detail = baseline.model_copy(update={"steps": 12})
+        er_sde = baseline.model_copy(update={"sampler": "er_sde"})
+        label = "Moody Krea 2 去限制基线" if is_moody else "Krea 2 Turbo 官方基线"
+        desc = "8 步、CFG 1.0、euler + simple；配套 Abliterated Qwen3-VL 4B 文本编码器。" if is_moody else "8 步、CFG 1.0、euler + simple；官方 INT8 ConvRot 蒸馏加速版。"
+        recipes = [
+            _recipe(default_recipe_id, label, "baseline", baseline, desc, "workflow_template"),
+            _recipe("krea2_turbo_12", "12 步细节增强", "detail_study", detail, "12 步、CFG 1.0、euler + simple；用于改善手部或复杂细节。", "model_guidance"),
+            _recipe("krea2_turbo_er_sde", "er_sde 对照", "creative", er_sde, "8 步、CFG 1.0、er_sde + simple；用于同 Seed 质感对照。", "experimental"),
+        ]
+        stages = [{"id": "base", "display_name": "Krea 2 Turbo 单阶段", **baseline.model_dump(mode="json")}]
     elif is_dmdx:
         default_recipe_id = "dmdx_4step"
         recipes = [
@@ -208,6 +233,29 @@ def build_workflow_recipe_contract(workflow: WorkflowProfile) -> dict[str, objec
             _recipe("miaomiao_community", "社区工作流对照", "detail_study", community, "用于确认现有社区采样链是否更适合该模型。", "experimental"),
         ]
         stages = [{"id": "base", "display_name": "MiaoMiao 单阶段", **creator.model_dump(mode="json")}]
+    elif is_miaomiao_29b:
+        default_recipe_id = "miaomiao_29b_creator"
+        creator = RecipeParameters(steps=35, cfg=4.5, sampler="er_sde", scheduler="normal")
+        euler = RecipeParameters(steps=35, cfg=4.0, sampler="euler", scheduler="sgm_uniform")
+        recipes = [
+            _recipe("miaomiao_29b_creator", "2.9B Beta 1.1 推荐基线", "baseline", creator, "40 层 2.9B 分支；35 步、CFG 4.5、er_sde + normal，无需旧 28 层 LoRA。", "workflow_template"),
+            _recipe("miaomiao_29b_euler", "Euler + sgm_uniform 对照", "creative", euler, "35 步、CFG 4.0、euler + sgm_uniform；与官方 2.9B 采样链做对照。", "model_guidance"),
+            _recipe("miaomiao_29b_50_steps", "50 步细节对照", "detail_study", creator.model_copy(update={"steps": 50}), "50 步精细对照，适合复杂构图。", "experimental"),
+        ]
+        stages = [{"id": "base", "display_name": "MiaoMiao 2.9B 单阶段", **creator.model_dump(mode="json")}]
+    elif is_turbo_v12:
+        variant_tag = "v1.2b" if "anima_turbo_v1_2b" in model_profiles else "v1.2"
+        prefix = "turbo_v12b" if variant_tag == "v1.2b" else "turbo_v12"
+        default_recipe_id = f"{prefix}_baseline"
+        baseline = RecipeParameters(steps=10, cfg=1.0, sampler="euler", scheduler="simple")
+        er_sde = RecipeParameters(steps=10, cfg=1.0, sampler="er_sde", scheduler="simple")
+        recipes = [
+            _recipe(f"{prefix}_preview", f"Turbo {variant_tag} 快速预览", "speed", baseline.model_copy(update={"steps": 8}), "8 步快速构图预览。", "model_guidance"),
+            _recipe(default_recipe_id, f"Turbo {variant_tag} 稳定基线", "baseline", baseline, f"官方 2026-12 ANIMA Turbo {variant_tag}；10 步、CFG 1、euler + simple。", "workflow_template"),
+            _recipe(f"{prefix}_er_sde", "er_sde 对照", "creative", er_sde, "与 er_sde + simple 做固定 Seed 对照。", "experimental"),
+            _recipe(f"{prefix}_upper", f"Turbo {variant_tag} 步数上沿", "detail_study", baseline.model_copy(update={"steps": 12}), "推荐区间上沿。", "model_guidance"),
+        ]
+        stages = [{"id": "base", "display_name": f"Turbo {variant_tag} 单阶段", **baseline.model_dump(mode="json")}]
     elif is_turbo_v11:
         default_recipe_id = "turbo_v11_baseline"
         baseline = RecipeParameters(steps=10, cfg=1.0, sampler="euler", scheduler="simple")

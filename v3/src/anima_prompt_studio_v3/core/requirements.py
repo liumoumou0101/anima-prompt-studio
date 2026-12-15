@@ -420,8 +420,9 @@ def validate_prompt_locks(requirements: dict[str, Any] | None, prompt: dict[str,
 
 
 def compile_prompt(draft: dict[str, Any], prompt: PromptEdit, *, source: Literal["llm", "user"]) -> dict:
-    if draft.get("model_profile") == "moss_image_sft_int8" and source == "llm":
-        raise WorkbenchError("unsupported_model_family", "MOSS 请使用独立提示词辅助，不支持 ANIMA 英文编译。")
+    from .model_versions import is_non_anima_model
+    if is_non_anima_model(draft.get("model_profile")) and source == "llm":
+        raise WorkbenchError("unsupported_model_family", "非 ANIMA 模型请使用对应独立工作台，不支持 ANIMA 英文编译。")
     from .manual_tags import declared_tags, render_manual_tags
     previous = (draft.get("compiled") or {}).get("manual_tags", [])
     tags = declared_tags(draft.get("requirements")) if source == "llm" else previous

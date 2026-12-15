@@ -1,0 +1,162 @@
+{
+  "id": "v3_moody_krea2_mix_v3_uncensored_fp8",
+  "display_name": "Moody Krea 2 Mix v3 Uncensored (FP8) · 去限制版",
+  "api_workflow": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "moodyKrea2Mix_v3-Global-FP8.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "模型加载 UNET Loader"
+      }
+    },
+    "3": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3VL4BAbliteratedComfyui_FP8.safetensors",
+        "type": "krea2",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "文本编码器加载 CLIP Loader"
+      }
+    },
+    "4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "3",
+          0
+        ],
+        "text": ""
+      },
+      "_meta": {
+        "title": "正向提示词 CLIP Text Encode"
+      }
+    },
+    "5": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "3",
+          0
+        ],
+        "text": ""
+      },
+      "_meta": {
+        "title": "负向提示词 CLIP Text Encode"
+      }
+    },
+    "6": {
+      "class_type": "EmptySD3LatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "空潜空间 Empty SD3 Latent"
+      }
+    },
+    "7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "positive": [
+          "4",
+          0
+        ],
+        "negative": [
+          "5",
+          0
+        ],
+        "latent_image": [
+          "6",
+          0
+        ],
+        "seed": 0,
+        "steps": 8,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0
+      },
+      "_meta": {
+        "title": "采样器 KSampler"
+      }
+    },
+    "8": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "qwen_image_vae.safetensors"
+      },
+      "_meta": {
+        "title": "VAE加载 VAE Loader"
+      }
+    },
+    "9": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "7",
+          0
+        ],
+        "vae": [
+          "8",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAE解码 VAE Decode"
+      }
+    },
+    "10": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "9",
+          0
+        ],
+        "filename_prefix": "v3_moody_krea2_mix_v3_uncensored_fp8"
+      },
+      "_meta": {
+        "title": "保存图片 Save Image"
+      }
+    }
+  },
+  "bindings": {
+    "positive_prompt": {"node_id": "4", "input_name": "text"},
+    "negative_prompt": {"node_id": "5", "input_name": "text"},
+    "checkpoint": {"node_id": "1", "input_name": "unet_name"},
+    "text_encoder": {"node_id": "3", "input_name": "clip_name"},
+    "text_encoder_type": {"node_id": "3", "input_name": "type"},
+    "vae": {"node_id": "8", "input_name": "vae_name"},
+    "seed": {"node_id": "7", "input_name": "seed"},
+    "steps": {"node_id": "7", "input_name": "steps"},
+    "cfg": {"node_id": "7", "input_name": "cfg"},
+    "sampler": {"node_id": "7", "input_name": "sampler_name"},
+    "scheduler": {"node_id": "7", "input_name": "scheduler"},
+    "width": {"node_id": "6", "input_name": "width"},
+    "height": {"node_id": "6", "input_name": "height"},
+    "batch_size": {"node_id": "6", "input_name": "batch_size"},
+    "filename_prefix": {"node_id": "10", "input_name": "filename_prefix"}
+  },
+  "workflow_kind": "txt2img_basic",
+  "lora_slots": [],
+  "compatible_model_profiles": [
+    "moody_krea2_mix_v3_uncensored_fp8"
+  ],
+  "runtime_assets": {
+    "checkpoint": "moodyKrea2Mix_v3-Global-FP8.safetensors",
+    "text_encoder": "qwen3VL4BAbliteratedComfyui_FP8.safetensors",
+    "text_encoder_type": "krea2",
+    "vae": "qwen_image_vae.safetensors"
+  },
+  "source_path": "packaged://krea/v3_moody_krea2_mix_v3_uncensored_fp8",
+  "notes": "社区去限制融合版 Moody Krea 2 Mix v3 (FP8) + Abliterated Qwen3-VL 4B 文本编码器；8 步、CFG 1.0、euler + simple，1024×1024（16 的倍数）。"
+}

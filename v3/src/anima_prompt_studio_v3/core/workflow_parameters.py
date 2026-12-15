@@ -60,7 +60,9 @@ def build_workflow_parameter_schema(profile):
         if minimum is not None:
             field.update(min=minimum, max=maximum)
         if step is not None:
-            field["step"] = 16 if key in {"width", "height"} and "moss_image_sft_int8" in profile.compatible_model_profiles else step
+            from .model_versions import KREA_MODELS
+            step16_models = {"moss_image_sft_int8", *KREA_MODELS}
+            field["step"] = 16 if key in {"width", "height"} and step16_models.intersection(profile.compatible_model_profiles) else step
         if fixed:
             field["readOnlyReason"] = "该输入由模板节点计算，需在高级 JSON 中修改"
         fields.append(field)

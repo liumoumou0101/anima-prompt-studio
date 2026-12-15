@@ -1,0 +1,11 @@
+{
+  "id": "krea2_raw_int8",
+  "display_name": "Krea 2 Raw INT8",
+  "family": "krea",
+  "variant": "base",
+  "positive_prefix": [],
+  "negative_prompt": [],
+  "negative_prompt_mode": "enabled",
+  "tag_separator": ", ",
+  "renderer_version": "krea-natural-v1"
+}

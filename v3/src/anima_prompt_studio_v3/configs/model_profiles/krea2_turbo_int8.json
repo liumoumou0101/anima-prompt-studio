@@ -1,0 +1,11 @@
+{
+  "id": "krea2_turbo_int8",
+  "display_name": "Krea 2 Turbo INT8",
+  "family": "krea",
+  "variant": "turbo",
+  "positive_prefix": [],
+  "negative_prompt": [],
+  "negative_prompt_mode": "disabled",
+  "tag_separator": ", ",
+  "renderer_version": "krea-natural-v1"
+}

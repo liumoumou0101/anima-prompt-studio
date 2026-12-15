@@ -18,7 +18,7 @@ export function notifyLoraEnvironmentChanged(remote: string) {
   }
 }
 
-export const families = {unknown: "待分类", anima: "ANIMA", moss: "MOSS", sdxl: "SDXL / Illustrious"};
+export const families = {unknown: "待分类", anima: "ANIMA", moss: "MOSS", krea: "Krea 2", sdxl: "SDXL / Illustrious"};
 export type LoraFamily = keyof typeof families;
 
 export interface LibraryLora {
