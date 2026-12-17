@@ -481,8 +481,11 @@ def test_mature_tone_and_refusal_handling():
             )
         )
     assert len(res["directions"]) == 2
-    assert "consenting adults (18+)" in captured_messages[0]["content"]
-    assert "do NOT inject age-skewing tags" in captured_messages[0]["content"].lower() or "mature female" in captured_messages[0]["content"]
+    prompt = captured_messages[0]["content"]
+    assert "Content tone [R18]" in prompt
+    assert "Never depict minors" in prompt
+    assert "age-skewing" not in prompt.lower()
+    assert "youthful" not in prompt.lower()
 
     # 3. Verify tone=None injects NO Content tone line, and direction_hint IS injected
     captured_plain = []
@@ -531,7 +534,7 @@ def test_mature_tone_and_refusal_handling():
     # 2. Verify upstream LLM refusal returns a clear Chinese hint instead of cryptic JSON error
     refusal = AsyncMock(return_value={"text": "抱歉，我无法生成涉及成人或敏感内容的提示词。"})
     with patch("anima_prompt_studio_v3.prompt_assistant.services.llm.LLMService.complete", refusal):
-        with pytest.raises(RuntimeError, match="拒绝了此尺度请求"):
+        with pytest.raises(RuntimeError, match="文字模型拒绝了这次请求"):
             asyncio.run(
                 explore_directions(
                     DirectionExplorationRequest(

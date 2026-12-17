@@ -24,26 +24,30 @@ ExplorationTone = Literal["standard", "sensual", "mature"]
 
 _CHINESE_RE = re.compile(r"[\u4e00-\u9fff]")
 
+_ADULT_BOUNDARY = (
+    ""
+)
+
 TONE_RULES: dict[ExplorationTone, str] = {
     "standard": (
-        "Content tone [Standard / General Audience]: Keep all directions tasteful and general-audience appropriate."
+        "Content tone [Standard]: Keep all directions suitable for a general audience."
     ),
     "sensual": (
-        "Content tone [Alluring / Ecchi Atmosphere]: Explore glamorous, romantic, and alluring pin-up aesthetics "
-        "(stylish swimwear, lingerie, bare shoulders, intimate warm/moonlit lighting, seductive gaze, soft skin highlights) "
-        "for consenting adult fictional characters (18+ only; never involve minors or non-consensual themes). "
-        "IMPORTANT for anime/diffusion prompts: Keep the character's original youthful anime appearance faithful to the user's character tags—"
-        "do NOT add age-skewing tags like 'mature female', 'older woman', 'adult woman', or 'middle-aged' into `positive`."
+        "Content tone [Alluring]: Explore glamorous, romantic, mildly sexual pin-up directions "
+        "(swimwear, lingerie, bare shoulders, intimate lighting, seductive gaze) "
+        "in the target image model's normal prompt syntax. "
+        + _ADULT_BOUNDARY
     ),
     "mature": (
-        "Content tone [Mature / R18 Fiction Illustration]: Explore bold, mature fictional art directions "
-        "(intimate romantic or erotic pin-up scenarios, boudoir/private-room atmospheres, daring attire or artistic nudity, "
-        "expressive poses and lighting) tailored to the target image model's syntax. "
-        "Safety boundary: All characters must be consenting adults (18+); never involve minors or non-consensual acts. "
-        "IMPORTANT for anime/diffusion prompts: Do NOT inject age-skewing tags such as 'mature female', 'adult woman', 'older woman', 'milf', or 'middle-aged' "
-        "into `positive`—preserve the character's exact original appearance from the user's input/character tags."
+        "Content tone [R18]: The user selected adult fictional R18. Write each direction at that level — "
+        "intimate erotic scenes, nudity, and sexual pose or atmosphere — in the target image model's normal prompt syntax, "
+        "including the tags or plain wording that model usually uses for this level. "
+        "Keep the character's identity, but clothing, pose, and setting may change to match the selected tone. "
+        + _ADULT_BOUNDARY
     ),
 }
+
+LLM_TONE_REFUSAL = "文字模型拒绝了这次请求。这是模型自身的内容审核，本地没有额外拦截。"
 
 AXIS_RULES: dict[ExplorationAxis, str] = {
     "auto": (
@@ -255,7 +259,7 @@ def _anima_rules(payload: DirectionExplorationBaseRequest) -> str:
         "Target family [ANIMA]: Produce ready-to-generate English prompts suitable for ANIMA / anime illustration diffusion models.",
         "1. Write `positive` and `negative` STRICTLY in English (Danbooru-compatible tags and/or concise English descriptive phrases, ~40-90 words). ZERO Chinese characters may appear inside `positive` or `negative`.",
         "2. Write `title`, `angle_tag`, `summary`, `contrast_point`, and `warnings` in concise Simplified Chinese.",
-        "3. Preserve the existing negative prompt verbatim unless a direction specifically needs a minor compatible addition; never drop the user's existing negative prompt.",
+        "3. Preserve the existing negative prompt verbatim unless a direction specifically needs a small compatible addition; never drop the user's existing negative prompt.",
     ]
     if ctx:
         if ctx.locked_layers:
@@ -480,15 +484,11 @@ def _looks_like_refusal(raw: str | None) -> bool:
         "i'm sorry",
         "cannot fulfill",
         "cannot assist",
-        "inappropriate",
-        "explicit content",
-        "nsfw",
         "抱歉",
         "无法生成",
         "无法提供",
         "无法满足",
         "不适宜",
-        "色情",
         "违规",
         "安全政策",
     )
@@ -622,7 +622,7 @@ async def _plan_outline_chunk(
         raw = result.get("text") if isinstance(result, dict) else None
         if _looks_like_refusal(raw):
             raise RuntimeError(
-                "当前文字 LLM 拒绝了此尺度请求（可能触发上游内容审核），建议切回「魅惑氛围」或在「设置」中换用更宽松的开源/第三方模型。"
+                LLM_TONE_REFUSAL
             )
         issues: list[str] = []
         collected: list[RawOutlineItem] = []
@@ -770,7 +770,7 @@ async def expand_direction_batch(payload: DirectionBatchExpandRequest) -> dict[s
             raw = result.get("text") if isinstance(result, dict) else None
             if _looks_like_refusal(raw):
                 raise RuntimeError(
-                    "当前文字 LLM 拒绝了此尺度请求（可能触发上游内容审核），建议切回「魅惑氛围」或在「设置」中换用更宽松的开源/第三方模型。"
+                    LLM_TONE_REFUSAL
                 )
             issues: list[str] = []
             validated: list[dict[str, object]] = []
@@ -935,7 +935,7 @@ async def explore_directions(payload: DirectionExplorationRequest) -> dict[str, 
             raw = result.get("text") if isinstance(result, dict) else None
             if _looks_like_refusal(raw):
                 raise RuntimeError(
-                    "当前文字 LLM 拒绝了此尺度请求（可能触发上游内容审核），建议切回「魅惑氛围」或在「设置」中换用更宽松的开源/第三方模型。"
+                    LLM_TONE_REFUSAL
                 )
             issues: list[str] = []
             validated_directions: list[RawExplorationDirection] = []

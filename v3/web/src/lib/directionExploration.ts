@@ -12,7 +12,7 @@ export const EXPLORATION_COUNTS: readonly ExplorationCount[] = [3, 4, 8, 16, 32,
 export const EXPLORATION_TONES: Array<{ id: ExplorationTone; label: string; hint: string }> = [
   { id: "standard", label: "正常向", hint: "常规插画与摄影方向探索" },
   { id: "sensual", label: "魅惑氛围", hint: "偏向轻度性感、泳装/内衣/浪漫光影与氛围张力（仅限成年虚构角色）" },
-  { id: "mature", label: "R18 成人向", hint: "大胆的成人向艺术/私密场景发散（仅限成年虚构角色；实际效果取决于当前 LLM 审核宽松度）" },
+  { id: "mature", label: "R18 成人向", hint: "按成人向虚构场景发散（仅限成年角色；能否写出取决于当前文字模型自己的审核）" },
 ];
 
 export interface AnimaExplorationContext {
