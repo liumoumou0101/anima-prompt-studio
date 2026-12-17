@@ -51,6 +51,7 @@ import {
   type PendingGenerationIntent,
 } from "../lib/generationIntents";
 import { GenerationSettingsPanel } from "../components/GenerationSettingsPanel";
+import { DirectionExplorationModal } from "../components/DirectionExplorationModal";
 import { CloudModelCatalogPanel } from "../components/CloudModelCatalogPanel";
 import ExecutionEnvironmentControl from "../components/ExecutionEnvironmentControl";
 import { PromptToolsSheet } from "../components/PromptToolsSheet";
@@ -237,6 +238,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
   const paneChosen=useRef(false);
   const preparing = useRef(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [exploreOpen, setExploreOpen] = useState(false);
   const [toolsSection, setToolsSection] = useState<string | undefined>();
   function changeToolsOpen(next: boolean) {
     setToolsOpen(next);
@@ -1200,6 +1202,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
               <span role="status" id="moss-generation-reason">{generationReason}</span>
               {parametersPending&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>确认生成参数</button>}
               {(!values.valid||!dimensionsValid)&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>查看无效参数</button>}
+              <button type="button" className="moss-assist" disabled={busy||generationBusy||draft.pending?.protocol==="intent-v1"||(!draft.source.trim()&&!output.trim())} onClick={()=>setExploreOpen(true)}>多方向探索</button>
               <button type="button" className={`moss-assist${draft.mode!=="raw"&&!draft.adopted?" is-primary":""}`} disabled={busy||draft.mode==="raw"||!draft.source.trim()} onClick={()=>void assist()}>{busy?"正在获取建议…":"获取建议"}</button>
                         {draft.pending?.protocol === "intent-v1" ? (
             <button
@@ -1233,6 +1236,65 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
             </div>
           </div>
         </footer>
+        <DirectionExplorationModal
+          open={exploreOpen}
+          family="moss"
+          familyLabel="MOSS"
+          initialSourceText={draft.source}
+          currentPositive={output}
+          currentNegative={draft.negative}
+          currentModelProfile={MODEL}
+          currentModelLabel="MOSS-Image INT8"
+          stylePreset={draft.mjPreset}
+          layoutPreset={draft.mjLayout || null}
+          palettePreset={draft.mjPalette || null}
+          allTargets={targets}
+          currentTarget={target || null}
+          preferredEnvironmentId={policy.mode === "pinned" ? policy.environmentId : null}
+          baseSettings={values.valid ? configurationToGenerationPayload(configuration, schema) : (values.values as Record<string, unknown>)}
+          projectName="MOSS"
+          loraSelection={
+            configuration.resourceRequirements.length
+              ? configuration.resourceRequirements.map(({ required: _required, source: _source, ...item }) => item)
+              : undefined
+          }
+          canGenerate={Boolean(
+            remoteEnabled &&
+              available &&
+              readyWorkflow &&
+              target &&
+              !loraPrep.blocked &&
+              values.valid &&
+              dimensionsValid,
+          )}
+          cannotGenerateReason={generationReason}
+          onClose={() => setExploreOpen(false)}
+          onAdopt={(dir) => {
+            setDraft((d) => ({
+              ...d,
+              mode: d.mode === "raw" ? "expand" : d.mode,
+              adopted: true,
+              suggestionAdopted: false,
+              output: dir.positive,
+              outputEdited: true,
+              negative: dir.negative,
+            }));
+            paneChosen.current = true;
+            setRightPane("text");
+          }}
+          onAdoptAndRefine={(dir) => {
+            setDraft((d) => ({
+              ...d,
+              mode: d.mode === "raw" ? "expand" : d.mode,
+              adopted: true,
+              suggestionAdopted: false,
+              output: dir.positive,
+              outputEdited: true,
+              negative: dir.negative,
+            }));
+            void generate(dir.positive);
+          }}
+        />
       </div>
     </div>
   );

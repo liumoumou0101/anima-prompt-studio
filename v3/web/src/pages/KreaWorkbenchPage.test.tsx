@@ -58,6 +58,27 @@ describe("KreaWorkbenchPage", () => {
           { status: 201, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/api/v3/generation-runs/run-krea-1")) {
+        return new Response(
+          JSON.stringify({
+            id: "run-krea-1",
+            state: "completed",
+            status_message: "已完成",
+            artifact_count: 1,
+            workflow_profile_id: "v3_moody_krea2_mix_v3_uncensored_fp8",
+            source: { model_profile: "moody_krea2_mix_v3_uncensored_fp8", positive_prompt: "A candid photograph" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/v3/generation-runs/run-krea-1/artifacts")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "art-1", content_url: "/api/v3/gallery/assets/art-1/content", thumbnail_url: "/thumb.png" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ items: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -107,5 +128,9 @@ describe("KreaWorkbenchPage", () => {
         settings: expect.objectContaining({ width: 896, height: 1152, steps: 8, cfg: 1 }),
       });
     });
+
+    // Verify results panel accepts Krea 2 runs instead of rejecting as non-MOSS
+    await waitFor(() => expect(screen.getByAltText("Krea 2 生成结果 1")).toBeTruthy());
+    expect(screen.queryByText(/没有找到匹配的 MOSS 任务/)).toBeNull();
   });
 });

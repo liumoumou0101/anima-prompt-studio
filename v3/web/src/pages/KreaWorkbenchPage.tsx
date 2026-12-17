@@ -37,6 +37,7 @@ import { negativeGuidance } from "../lib/negativeGuidance";
 import { useLoraPreparation } from "../lib/loraLibrary";
 import { subscribeColabReconnected } from "../lib/colabReconnect";
 import { GenerationSettingsPanel } from "../components/GenerationSettingsPanel";
+import { DirectionExplorationModal } from "../components/DirectionExplorationModal";
 import { CloudModelCatalogPanel } from "../components/CloudModelCatalogPanel";
 import ExecutionEnvironmentControl from "../components/ExecutionEnvironmentControl";
 import { PromptToolsSheet } from "../components/PromptToolsSheet";
@@ -275,6 +276,7 @@ export function KreaWorkbenchPage({
   const [rightPane, setRightPane] = useState<"text" | "source" | "results">("text");
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [exploreOpen, setExploreOpen] = useState(false);
   const [toolsSection, setToolsSection] = useState<"parameters" | "resources" | "suggestions" | undefined>(undefined);
   const [parametersPending, setParametersPending] = useState(false);
   const [assistBusy, setAssistBusy] = useState(false);
@@ -1126,7 +1128,7 @@ export function KreaWorkbenchPage({
               className="moss-results-pane"
               hidden={rightPane !== "results"}
             >
-              {rightPane === "results" && <MossGenerationResults runId={draft.lastRunId} />}
+              {rightPane === "results" && <MossGenerationResults runId={draft.lastRunId} family="krea" />}
             </div>
           </section>
         </div>
@@ -1212,6 +1214,14 @@ export function KreaWorkbenchPage({
               )}
               <button
                 type="button"
+                className="moss-assist"
+                disabled={assistBusy || generationBusy || Boolean(draft.pending) || (!draft.source.trim() && !activeOutput.trim())}
+                onClick={() => setExploreOpen(true)}
+              >
+                多方向探索
+              </button>
+              <button
+                type="button"
                 className={`moss-assist${draft.mode !== "raw" && !draft.adopted ? " is-primary" : ""}`}
                 disabled={assistBusy || draft.mode === "raw" || !draft.source.trim()}
                 onClick={() => void assist()}
@@ -1250,6 +1260,62 @@ export function KreaWorkbenchPage({
             </div>
           </div>
         </footer>
+        <DirectionExplorationModal
+          open={exploreOpen}
+          family="krea"
+          familyLabel="Krea 2"
+          initialSourceText={draft.source}
+          currentPositive={activeOutput}
+          currentNegative={draft.negative}
+          currentModelProfile={draft.model}
+          currentModelLabel={choices.find((c) => c.id === draft.model)?.label || draft.model}
+          stylePreset={draft.stylePreset}
+          allTargets={targets}
+          currentTarget={target || null}
+          preferredEnvironmentId={envId || null}
+          baseSettings={resolved.valid ? configurationToGenerationPayload(configuration, schema) : (resolved.values as Record<string, unknown>)}
+          projectName="KREA2"
+          loraSelection={
+            configuration.resourceRequirements.length
+              ? configuration.resourceRequirements.map(({ required: _required, source: _source, ...item }) => item)
+              : undefined
+          }
+          canGenerate={Boolean(
+            remoteEnabled &&
+              available &&
+              readyWorkflow &&
+              target &&
+              !loraPrep.blocked &&
+              resolved.valid &&
+              dimensionsValid,
+          )}
+          cannotGenerateReason={generationReason}
+          onClose={() => setExploreOpen(false)}
+          onAdopt={(dir) => {
+            setDraft((d) => ({
+              ...d,
+              mode: d.mode === "raw" ? "expand" : d.mode,
+              adopted: true,
+              suggestionAdopted: false,
+              output: dir.positive,
+              outputEdited: true,
+              negative: dir.negative,
+            }));
+            setRightPane("text");
+          }}
+          onAdoptAndRefine={(dir) => {
+            setDraft((d) => ({
+              ...d,
+              mode: d.mode === "raw" ? "expand" : d.mode,
+              adopted: true,
+              suggestionAdopted: false,
+              output: dir.positive,
+              outputEdited: true,
+              negative: dir.negative,
+            }));
+            void generate(dir.positive);
+          }}
+        />
       </div>
     </div>
   );

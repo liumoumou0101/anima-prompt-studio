@@ -408,6 +408,12 @@
   justify-content: space-between;
   gap: 4px 12px;
 }
+.studio-rewrite-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 .studio-bold-rewrite { white-space: nowrap; }
 .studio-bold-rewrite small { margin-inline-start: 4px; color: var(--muted); }
 .conversation-studio__composer-row textarea {

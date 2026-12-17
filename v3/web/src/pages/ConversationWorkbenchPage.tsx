@@ -1,4 +1,6 @@
 import {GenerationSettingsPanel} from "../components/GenerationSettingsPanel";
+import {DirectionExplorationModal} from "../components/DirectionExplorationModal";
+import type {AnimaExplorationContext} from "../lib/directionExploration";
 import {CloudModelCatalogPanel} from "../components/CloudModelCatalogPanel";
 import {PromptTranslationPreview} from "../components/PromptTranslationPreview";
 import {PromptToolsSheet} from "../components/PromptToolsSheet";
@@ -172,6 +174,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
   const [retryTask, setRetryTask] = useState<"rewrite" | "sync_requirements" | "bold_rewrite">("rewrite");
   const [showLlmSettings, setShowLlmSettings] = useState(false);
   const [showDeltaModal, setShowDeltaModal] = useState(false);
+  const [showExploreModal, setShowExploreModal] = useState(false);
   const [showDeltaRefPrompt, setShowDeltaRefPrompt] = useState(false);
   const [showChangeModal, setShowChangeModal] = useState(false);
   const deltaRef = useRef<HTMLTextAreaElement>(null);
@@ -1407,6 +1410,81 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         </section>
       </div>
     )}
+    {showExploreModal && local && record && (
+      <DirectionExplorationModal
+        open={showExploreModal}
+        family="anima"
+        familyLabel="ANIMA"
+        initialSourceText={local.delta}
+        currentPositive={local.positive}
+        currentNegative={local.negative}
+        currentModelProfile={local.model}
+        currentModelLabel={modelProfileChoices(modelProfiles).find(m => m.id === local.model)?.label || local.model}
+        animaContext={((): AnimaExplorationContext => {
+          const layers = local.requirements.layers;
+          const locked_layers = (Object.keys(layers) as Array<keyof typeof layers>).filter(k => layers[k].locked);
+          const sceneParts = sceneFields
+            .map(field => {
+              const choice = sceneChoice(local.requirements, field);
+              return choice?.value?.trim() ? `${field}:${choice.value.trim()}${choice.target ? `(${choice.target})` : ""}` : "";
+            })
+            .filter(Boolean);
+          const summaryParts = [
+            layers.subject.text,
+            layers.style.text,
+            layers.style.medium,
+            layers.lighting.text,
+            layers.composition.text,
+            layers.composition.shot,
+            ...sceneParts,
+          ].map(s => s.trim()).filter(Boolean);
+          const exclusionParts = [
+            ...(layers.exclusions.global || []),
+            ...(layers.exclusions.scoped || []).map(item => `${item.target ? `${item.target}:` : ""}${item.concept}`),
+          ].map(s => s.trim()).filter(Boolean);
+          return {
+            locked_layers,
+            character_tags: layers.subject.character_tags || [],
+            series_tags: layers.subject.series_tags || [],
+            general_tags: layers.subject.general_tags || [],
+            artist_tags: [...(layers.style.artists || []), ...(layers.style.manual_artist_tags || [])],
+            declared_identity_tags: fixedIdentityTags,
+            artist_preset_positive: layers.style.artist_preset?.positive || "",
+            artist_preset_negative: layers.style.artist_preset?.negative || "",
+            fixed_fragments: (local.requirements.prompt_locks || [])
+              .filter(item => item.target === "positive" && item.text.trim())
+              .map(item => item.text.trim()),
+            negative_fixed_fragments: (local.requirements.prompt_locks || [])
+              .filter(item => item.target === "negative" && item.text.trim())
+              .map(item => item.text.trim()),
+            exclusions_summary: exclusionParts.join("；"),
+            requirements_summary: summaryParts.join("；"),
+          };
+        })()}
+        allTargets={targets}
+        currentTarget={target || null}
+        preferredEnvironmentId={executionPolicy.mode === "pinned" ? executionPolicy.environmentId : null}
+        baseSettings={configuration && configurationValid ? configurationToGenerationPayload(configuration, parameterSchema) : local.settings}
+        projectName={record.title || "ANIMA"}
+        loraSelection={
+          configuration?.resourceRequirements?.length
+            ? configuration.resourceRequirements.map(({required: _required, source: _source, ...item}) => item)
+            : undefined
+        }
+        canGenerate={Boolean(!executionReason && target && configurationValid)}
+        cannotGenerateReason={executionReason || (!target ? "请选择兼容的创作工作流" : !configurationValid ? "请先修正生成参数" : "")}
+        onClose={() => setShowExploreModal(false)}
+        onAdopt={(dir) => {
+          edit({positive: dir.positive, negative: dir.negative});
+          setNotice(`已采用探索方向「${dir.title}」，可继续微调或点击生成图片。`);
+        }}
+        onAdoptAndRefine={(dir) => {
+          const nextLocal = {...local, positive: dir.positive, negative: dir.negative};
+          edit({positive: dir.positive, negative: dir.negative});
+          void act("提交生成", () => submitGeneration(nextLocal, current.current!, false));
+        }}
+      />
+    )}
     {showDeltaModal && local && record && (
       <div className="studio-modal-backdrop" onClick={event => {if (event.target === event.currentTarget) setShowDeltaModal(false);}}>
         <section className="studio-wide-modal studio-delta-modal" role="dialog" aria-modal="true" aria-label="大窗编辑修改意见">
@@ -1664,6 +1742,10 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
           <div className="studio-rewrite-actions">
             <RewriteModeSelector value={local.mode} onChange={mode => edit({mode})} disabled={Boolean(busy || pending || conflict)} />
             <div className="studio-rewrite-right">
+              <button type="button" className="studio-bold-rewrite" aria-label="多方向探索"
+                title="一次生成 3～4 个不同方向的提示词，支持先挑方向或全方向一键出图对比"
+                disabled={Boolean(busy||pending||pendingRecoveryBlocked||proposal||conflict||llmUnavailableReason||adviceBusy)}
+                onClick={()=>setShowExploreModal(true)}>多方向探索</button>
               <button type="button" className="studio-bold-rewrite" aria-label="灵感重构"
                 title="换个导演思路重排构图、用光和氛围，先弹窗预览再决定是否采用"
                 disabled={Boolean(busy||pending||pendingRecoveryBlocked||proposal||conflict||llmUnavailableReason||adviceBusy)||!local.positive.trim()}

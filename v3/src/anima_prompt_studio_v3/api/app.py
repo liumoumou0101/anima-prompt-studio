@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from .moss import MossPromptAssistRequest, assist_prompt
 from .krea import KreaPromptAssistRequest, assist_krea_prompt
+from .direction_exploration import (
+    DirectionBatchExpandRequest,
+    DirectionExplorationRequest,
+    expand_direction_batch,
+    explore_directions,
+    plan_direction_outlines,
+)
 
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -997,6 +1004,27 @@ def create_api_runtime(
             return await assist_krea_prompt(payload)
         except RuntimeError as exc:
             raise ApiError(502, "krea_assistance_failed", str(exc), retryable=True) from None
+
+    @app.post(f"{API_PREFIX}/workbench/explore-directions", dependencies=[Depends(require_session)])
+    async def workbench_explore_directions(payload: DirectionExplorationRequest) -> dict[str, object]:
+        try:
+            return await explore_directions(payload)
+        except RuntimeError as exc:
+            raise ApiError(502, "direction_exploration_failed", str(exc), retryable=True) from None
+
+    @app.post(f"{API_PREFIX}/workbench/explore-directions/plan", dependencies=[Depends(require_session)])
+    async def workbench_plan_direction_outlines(payload: DirectionExplorationRequest) -> dict[str, object]:
+        try:
+            return await plan_direction_outlines(payload)
+        except RuntimeError as exc:
+            raise ApiError(502, "direction_plan_failed", str(exc), retryable=True) from None
+
+    @app.post(f"{API_PREFIX}/workbench/explore-directions/expand-batch", dependencies=[Depends(require_session)])
+    async def workbench_expand_direction_batch(payload: DirectionBatchExpandRequest) -> dict[str, object]:
+        try:
+            return await expand_direction_batch(payload)
+        except RuntimeError as exc:
+            raise ApiError(502, "direction_expand_failed", str(exc), retryable=True) from None
 
     @app.post(f"{API_PREFIX}/workbench/prompt", dependencies=[Depends(require_session)])
     async def generate_workbench_prompt(payload: PromptGenerateRequest) -> dict[str, object]:
