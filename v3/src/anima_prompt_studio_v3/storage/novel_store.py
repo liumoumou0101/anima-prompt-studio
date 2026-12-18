@@ -100,6 +100,19 @@ class NovelStore:
                 ON novel_scenes(project_id, scene_order ASC, created_at ASC);
                 """
             )
+            # Auto-migrate additive storyboard columns for existing databases.
+            chunk_cols = {row[1] for row in conn.execute("PRAGMA table_info(novel_chunks)").fetchall()}
+            if "scene_bible_json" not in chunk_cols:
+                conn.execute("ALTER TABLE novel_chunks ADD COLUMN scene_bible_json TEXT NOT NULL DEFAULT '{}'")
+            scene_cols = {row[1] for row in conn.execute("PRAGMA table_info(novel_scenes)").fetchall()}
+            if "shot_type" not in scene_cols:
+                conn.execute("ALTER TABLE novel_scenes ADD COLUMN shot_type TEXT NOT NULL DEFAULT ''")
+            if "caption_zh" not in scene_cols:
+                conn.execute("ALTER TABLE novel_scenes ADD COLUMN caption_zh TEXT NOT NULL DEFAULT ''")
+            if "continuity_note" not in scene_cols:
+                conn.execute("ALTER TABLE novel_scenes ADD COLUMN continuity_note TEXT NOT NULL DEFAULT ''")
+            if "selected_image_url" not in scene_cols:
+                conn.execute("ALTER TABLE novel_scenes ADD COLUMN selected_image_url TEXT NOT NULL DEFAULT ''")
             # Recover any stale 'running' state left behind by an abrupt server restart.
             conn.execute("UPDATE novel_projects SET status = 'idle' WHERE status = 'running'")
             conn.execute("UPDATE novel_chunks SET status = 'pending' WHERE status = 'running'")
@@ -141,6 +154,7 @@ class NovelStore:
             "selected": bool(row["selected"]),
             "status": row["status"],
             "error_message": row["error_message"],
+            "scene_bible": json.loads(row["scene_bible_json"] or "{}") if "scene_bible_json" in row.keys() else {},
             "updated_at": row["updated_at"],
         }
         if include_text:
@@ -164,6 +178,7 @@ class NovelStore:
 
     @staticmethod
     def _scene_dict(row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
         return {
             "id": row["id"],
             "project_id": row["project_id"],
@@ -177,6 +192,10 @@ class NovelStore:
             "characters": json.loads(row["characters_json"] or "[]"),
             "visual_description_zh": row["visual_description_zh"],
             "aspect": row["aspect"],
+            "shot_type": row["shot_type"] if "shot_type" in keys else "",
+            "caption_zh": row["caption_zh"] if "caption_zh" in keys else "",
+            "continuity_note": row["continuity_note"] if "continuity_note" in keys else "",
+            "selected_image_url": row["selected_image_url"] if "selected_image_url" in keys else "",
             "positive_prompt": row["positive_prompt"],
             "negative_prompt": row["negative_prompt"],
             "prompt_summary": row["prompt_summary"],
@@ -365,6 +384,62 @@ class NovelStore:
                 (status, error_message, _utc_now(), chunk_id),
             )
 
+    def update_chunk_bible(self, project_id: str, chunk_id: str, scene_bible: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE novel_chunks SET scene_bible_json = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                (json.dumps(scene_bible or {}, ensure_ascii=False), now, chunk_id, project_id),
+            )
+            if cur.rowcount == 0:
+                raise NovelNotFoundError("找不到该小说分块。")
+            conn.execute("UPDATE novel_projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            row = conn.execute("SELECT * FROM novel_chunks WHERE id = ?", (chunk_id,)).fetchone()
+            return self._chunk_dict(row, include_text=False)
+
+    def append_chunks(
+        self,
+        project_id: str,
+        *,
+        appended_text: str,
+        chunks: list[NovelChunkSpec],
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM novel_projects WHERE id = ?", (project_id,)).fetchone()
+            if row is None:
+                raise NovelNotFoundError("找不到该小说拆景项目。")
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(chunk_index), -1) AS max_ci, COALESCE(MAX(chapter_index), -1) AS max_ch FROM novel_chunks WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+            base_chunk_index = int(max_row["max_ci"]) + 1
+            base_chapter_index = int(max_row["max_ch"]) + 1
+            for idx, chunk in enumerate(chunks):
+                conn.execute(
+                    """
+                    INSERT INTO novel_chunks(id, project_id, chunk_index, chapter_index, chapter_title, text, overlap_prefix, char_count, selected, status, error_message, scene_bible_json, updated_at)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', '', '{}', ?)
+                    """,
+                    (
+                        "chunk_" + uuid4().hex[:12],
+                        project_id,
+                        base_chunk_index + idx,
+                        base_chapter_index + chunk.chapter_index,
+                        chunk.chapter_title,
+                        chunk.text,
+                        chunk.overlap_prefix,
+                        chunk.char_count,
+                        now,
+                    ),
+                )
+            next_source = f"{row['source_text']}\n\n{appended_text}".strip()
+            conn.execute(
+                "UPDATE novel_projects SET source_text = ?, char_count = ?, updated_at = ? WHERE id = ?",
+                (next_source, len(next_source), now, project_id),
+            )
+        return self.get_project_detail(project_id)
+
     def list_characters(self, project_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -478,10 +553,11 @@ class NovelStore:
                     INSERT INTO novel_scenes(
                         id, project_id, chunk_id, scene_order, chapter_title, title, score, reason,
                         source_excerpt, characters_json, visual_description_zh, aspect,
+                        shot_type, caption_zh, continuity_note, selected_image_url,
                         positive_prompt, negative_prompt, prompt_summary, workspace_id, run_ids_json,
                         pinned, created_at, updated_at
                     )
-                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', '[]', 0, ?, ?)
+                    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '', '', '', '[]', 0, ?, ?)
                     """,
                     (
                         sid,
@@ -496,6 +572,9 @@ class NovelStore:
                         json.dumps(item.get("characters", []), ensure_ascii=False),
                         item["visual_description_zh"],
                         item.get("aspect", "portrait"),
+                        str(item.get("shot_type") or ""),
+                        str(item.get("caption_zh") or ""),
+                        str(item.get("continuity_note") or ""),
                         now,
                         now,
                     ),
@@ -531,6 +610,10 @@ class NovelStore:
             characters = list(patch["characters"]) if "characters" in patch and patch["characters"] is not None else current["characters"]
             visual_zh = str(patch["visual_description_zh"]).strip() if "visual_description_zh" in patch and patch["visual_description_zh"] is not None else current["visual_description_zh"]
             aspect = str(patch["aspect"]) if "aspect" in patch and patch["aspect"] in {"portrait", "landscape", "square"} else current["aspect"]
+            shot_type = str(patch["shot_type"]).strip() if "shot_type" in patch and patch["shot_type"] is not None else current["shot_type"]
+            caption_zh = str(patch["caption_zh"]).strip() if "caption_zh" in patch and patch["caption_zh"] is not None else current["caption_zh"]
+            continuity_note = str(patch["continuity_note"]).strip() if "continuity_note" in patch and patch["continuity_note"] is not None else current["continuity_note"]
+            selected_image_url = str(patch["selected_image_url"]).strip() if "selected_image_url" in patch and patch["selected_image_url"] is not None else current["selected_image_url"]
             positive = str(patch["positive_prompt"]) if "positive_prompt" in patch and patch["positive_prompt"] is not None else current["positive_prompt"]
             negative = str(patch["negative_prompt"]) if "negative_prompt" in patch and patch["negative_prompt"] is not None else current["negative_prompt"]
             prompt_summary = str(patch["prompt_summary"]) if "prompt_summary" in patch and patch["prompt_summary"] is not None else current["prompt_summary"]
@@ -541,7 +624,8 @@ class NovelStore:
                 """
                 UPDATE novel_scenes
                 SET title = ?, score = ?, reason = ?, characters_json = ?, visual_description_zh = ?,
-                    aspect = ?, positive_prompt = ?, negative_prompt = ?, prompt_summary = ?,
+                    aspect = ?, shot_type = ?, caption_zh = ?, continuity_note = ?, selected_image_url = ?,
+                    positive_prompt = ?, negative_prompt = ?, prompt_summary = ?,
                     workspace_id = ?, run_ids_json = ?, pinned = ?, updated_at = ?
                 WHERE id = ? AND project_id = ?
                 """,
@@ -552,6 +636,10 @@ class NovelStore:
                     json.dumps(characters, ensure_ascii=False),
                     visual_zh or current["visual_description_zh"],
                     aspect,
+                    shot_type,
+                    caption_zh,
+                    continuity_note,
+                    selected_image_url,
                     positive,
                     negative,
                     prompt_summary,
@@ -566,6 +654,60 @@ class NovelStore:
             conn.execute("UPDATE novel_projects SET updated_at = ? WHERE id = ?", (now, project_id))
             updated = conn.execute("SELECT * FROM novel_scenes WHERE id = ?", (scene_id,)).fetchone()
             return self._scene_dict(updated)
+
+    def insert_scene_after(self, project_id: str, after_scene_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        with self._connect() as conn:
+            anchor = conn.execute(
+                "SELECT * FROM novel_scenes WHERE id = ? AND project_id = ?",
+                (after_scene_id, project_id),
+            ).fetchone()
+            if anchor is None:
+                raise NovelNotFoundError("找不到参考分镜卡。")
+            target_order = int(anchor["scene_order"]) + 1
+            # Shift subsequent scenes up by 1 so ordering remains strictly monotonic.
+            conn.execute(
+                "UPDATE novel_scenes SET scene_order = scene_order + 1 WHERE project_id = ? AND scene_order >= ?",
+                (project_id, target_order),
+            )
+            sid = "nscene_" + uuid4().hex[:12]
+            conn.execute(
+                """
+                INSERT INTO novel_scenes(
+                    id, project_id, chunk_id, scene_order, chapter_title, title, score, reason,
+                    source_excerpt, characters_json, visual_description_zh, aspect,
+                    shot_type, caption_zh, continuity_note, selected_image_url,
+                    positive_prompt, negative_prompt, prompt_summary, workspace_id, run_ids_json,
+                    pinned, created_at, updated_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, '', '[]', 0, ?, ?)
+                """,
+                (
+                    sid,
+                    project_id,
+                    anchor["chunk_id"],
+                    target_order,
+                    anchor["chapter_title"],
+                    str(item.get("title") or "过渡镜头").strip(),
+                    max(1, min(5, int(item.get("score", 4)))),
+                    str(item.get("reason") or ""),
+                    str(item.get("source_excerpt") or ""),
+                    json.dumps(item.get("characters") or [], ensure_ascii=False),
+                    str(item.get("visual_description_zh") or "").strip() or "承接上一镜头的过渡画面",
+                    str(item.get("aspect") or anchor["aspect"] or "portrait"),
+                    str(item.get("shot_type") or "过渡镜头"),
+                    str(item.get("caption_zh") or ""),
+                    str(item.get("continuity_note") or ""),
+                    str(item.get("positive_prompt") or ""),
+                    str(item.get("negative_prompt") or ""),
+                    str(item.get("prompt_summary") or ""),
+                    now,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE novel_projects SET updated_at = ? WHERE id = ?", (now, project_id))
+            created = conn.execute("SELECT * FROM novel_scenes WHERE id = ?", (sid,)).fetchone()
+            return self._scene_dict(created)
 
     def delete_scene(self, project_id: str, scene_id: str) -> None:
         with self._connect() as conn:

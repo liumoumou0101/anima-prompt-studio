@@ -322,3 +322,271 @@ def test_novel_full_pipeline_extract_filler_retry_prompt_workbench_and_batch_gen
     )
     assert deleted.status_code == 200
     assert client.get(f"/api/v3/novels/{project_id}").status_code == 404
+
+
+def test_parse_chunk_extraction_salvages_truncated_json_with_scene_bible():
+    truncated = (
+        '```json\n'
+        '{\n'
+        '  "scene_bible": {\n'
+        '    "location_zh": "暴雨倾盆的破旧车站月台",\n'
+        '    "location_en": "rain-soaked abandoned train station platform at night",\n'
+        '    "lighting_zh": "冷蓝闪电与闪烁的橘黄站台灯",\n'
+        '    "lighting_en": "cold blue lightning and flickering amber platform lamps",\n'
+        '    "mood_zh": "紧张压迫",\n'
+        '    "character_states": [{"name": "林汐", "outfit_state_zh": "湿透深蓝风衣", "outfit_state_en": "soaked dark blue trench coat"}]\n'
+        '  },\n'
+        '  "characters_update": [{"name": "林汐", "appearance": "银色短发", "danbooru_tag": ""}],\n'
+        '  "scenes": [\n'
+        '    {"title": "雷光映月台", "shot_type": "establishing", "score": 5, "caption_zh": "暴雨砸在铁轨上。", "continuity_note": "建立空间", "characters": ["林汐"], "visual_description_zh": "远景，暴雨夜晚的废弃车站月台，林汐立于站台边缘。", "aspect": "landscape"},\n'
+        '    {"title": "握紧剑柄", "shot_type": "close_up", "score": 5, "caption_zh": "「来了。」", "continuity_note": "承接上镜", "characters": ["林汐"], "visual_description_zh": "手部特写，雨水顺着她的指节滑落在冰冷剑柄上。", "aspect": "landscape"},\n'
+        '    {"title": "未完成的第三镜", "shot_type": "action", "visual_description_zh": "截断在这里...'
+    )
+    parsed = parse_chunk_extraction(truncated)
+    assert parsed.scene_bible is not None
+    assert parsed.scene_bible.location_zh == "暴雨倾盆的破旧车站月台"
+    assert len(parsed.scene_bible.character_states) == 1
+    assert parsed.scene_bible.character_states[0].name == "林汐"
+    assert len(parsed.characters_update) == 1
+    assert len(parsed.scenes) == 2
+    assert parsed.scenes[0].shot_type == "establishing"
+    assert parsed.scenes[1].caption_zh == "「来了。」"
+
+
+def test_storyboard_v2_bible_append_bridge_3family_and_single_generate(reference_db, tmp_path, monkeypatch):
+    from anima_prompt_studio_v3.prompt_assistant.services.llm import LLMService
+
+    seen_prompts: list[str] = []
+
+    async def fake_complete(messages=None, **_kwargs):
+        system_msg = (messages or [{}])[0].get("content", "")
+        user_msg = (messages or [{}, {}])[-1].get("content", "")
+        seen_prompts.append(system_msg + "\n---\n" + user_msg)
+
+        # Bridge shot request
+        if "前后两格分镜" in system_msg:
+            return {
+                "text": json.dumps(
+                    {
+                        "title": "回头凝视阴影",
+                        "shot_type": "reaction",
+                        "score": 4,
+                        "caption_zh": "「谁在那里？」",
+                        "continuity_note": "承接拔剑动作，衔接到正面交锋",
+                        "characters": ["林汐"],
+                        "visual_description_zh": "特写，林汐猛然侧首，湿透银发贴在脸颊，闪电照亮她骤然收缩的瞳孔。",
+                        "aspect": "landscape",
+                    },
+                    ensure_ascii=False,
+                )
+            }
+
+        # Storyboard chunk extraction
+        if "小说插画分镜师" in system_msg:
+            return {
+                "text": json.dumps(
+                    {
+                        "scene_bible": {
+                            "location_zh": "暴雨车站月台",
+                            "location_en": "rainy train platform at night",
+                            "lighting_zh": "冷蓝闪电与橘黄站台灯",
+                            "lighting_en": "cold blue lightning and amber platform lights",
+                            "mood_zh": "紧张对峙",
+                            "character_states": [
+                                {
+                                    "name": "林汐",
+                                    "outfit_state_zh": "湿透深蓝风衣",
+                                    "outfit_state_en": "drenched dark blue trench coat",
+                                }
+                            ],
+                        },
+                        "characters_update": [
+                            {
+                                "name": "林汐",
+                                "aliases": [],
+                                "appearance": "银色短发，深蓝风衣",
+                                "danbooru_tag": "",
+                                "notes": "原创女主",
+                            }
+                        ],
+                        "scenes": [
+                            {
+                                "title": "月台建立镜头",
+                                "shot_type": "establishing",
+                                "score": 5,
+                                "caption_zh": "暴雨倾盆，铁轨泛着冷光。",
+                                "continuity_note": "建立下雨月台与人物位置",
+                                "characters": ["林汐"],
+                                "visual_description_zh": "大远景，暴雨夜的破旧月台，银发女子身穿湿透深蓝风衣孤身伫立。",
+                                "aspect": "landscape",
+                            },
+                            {
+                                "title": "挥剑迎击",
+                                "shot_type": "action",
+                                "score": 5,
+                                "caption_zh": "寒光劈开雨幕。",
+                                "continuity_note": "动作爆发",
+                                "characters": ["林汐"],
+                                "visual_description_zh": "动态中景，林汐跃起挥剑斩碎雨幕，水花四溅。",
+                                "aspect": "landscape",
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+
+        # Krea / MOSS natural language conversion
+        if "Krea 2" in system_msg or "MOSS" in system_msg:
+            return {
+                "text": json.dumps(
+                    {
+                        "summary": "暴雨月台动态分镜",
+                        "positive": "Wide cinematic shot of a silver-haired woman in a drenched dark blue trench coat standing on a rainy train platform at night, cold blue lightning and amber platform lights reflecting off wet rails.",
+                        "negative": "",
+                        "warnings": [],
+                    },
+                    ensure_ascii=False,
+                )
+            }
+
+        return {
+            "text": json.dumps(
+                {
+                    "summary": "ANIMA 分镜",
+                    "positive": "1girl, solo, silver short hair, drenched dark blue trench coat, rainy train platform at night",
+                    "negative": "lowres",
+                    "warnings": [],
+                },
+                ensure_ascii=False,
+            )
+        }
+
+    monkeypatch.setattr(LLMService, "complete", staticmethod(fake_complete))
+    runtime = create_api_runtime(reference_db, workspace_db=tmp_path / "workspaces_v2.db")
+    with TestClient(runtime.app, base_url="http://127.0.0.1") as client:
+        client.headers["Origin"] = "http://127.0.0.1"
+        exchange = client.post("/api/v3/session/exchange", json={"bootstrap_token": runtime.bootstrap_token})
+        client.headers["X-Anima-Session"] = exchange.json()["session_token"]
+
+        # 1. Create storyboard project with Krea 2 model
+        created = client.post(
+            "/api/v3/novels",
+            json={
+                "title": "暴雨月台分镜",
+                "source_text": "第一章 暴雨月台\n\n暴雨砸在废弃车站的铁轨上，林汐握紧长剑，随时准备迎击暗处的来客。",
+                "settings": {
+                    "density": "storyboard",
+                    "chunk_mode": "beat",
+                    "shot_count": 6,
+                    "aspect_mode": "landscape",
+                    "model_profile": "krea2_turbo_int8",
+                },
+            },
+        )
+        assert created.status_code == 201, created.text
+        proj = created.json()
+        pid = proj["id"]
+        chunk_id = proj["chunks"][0]["id"]
+
+        # 2. One-click expand single chunk into continuous storyboard
+        expanded = client.post(
+            f"/api/v3/novels/{pid}/chunks/{chunk_id}/storyboard",
+            json={"shot_count": 6, "aspect_mode": "landscape", "focus_hint": "强调雨丝与电光"},
+        )
+        assert expanded.status_code == 200, expanded.text
+        exp_data = expanded.json()
+        assert len(exp_data["scenes"]) == 2
+        assert exp_data["scenes"][0]["shot_type"] == "establishing"
+        assert exp_data["scenes"][0]["caption_zh"] == "暴雨倾盆，铁轨泛着冷光。"
+        assert exp_data["chunks"][0]["scene_bible"]["location_zh"] == "暴雨车站月台"
+
+        # 3. Update Scene Bible
+        bible_put = client.put(
+            f"/api/v3/novels/{pid}/chunks/{chunk_id}/bible",
+            json={
+                "scene_bible": {
+                    "location_zh": "暴雨车站月台（铁轨旁）",
+                    "location_en": "rainy train platform beside wet rails",
+                    "lighting_zh": "冷蓝闪电",
+                    "lighting_en": "cold blue lightning",
+                    "mood_zh": "决战前夕",
+                    "character_states": [{"name": "林汐", "outfit_state_zh": "破损湿透风衣", "outfit_state_en": "torn drenched trench coat"}],
+                }
+            },
+        )
+        assert bible_put.status_code == 200, bible_put.text
+        assert bible_put.json()["scene_bible"]["location_en"] == "rainy train platform beside wet rails"
+
+        # 4. Insert AI bridge shot after Shot 1 -> should land at scene_order=2 and shift old Shot 2 to 3
+        first_scene_id = exp_data["scenes"][0]["id"]
+        bridged = client.post(
+            f"/api/v3/novels/{pid}/scenes/{first_scene_id}/insert-after",
+            json={"user_hint": "增加回头察觉敌人的反应特写", "use_ai": True},
+        )
+        assert bridged.status_code == 200, bridged.text
+        bridge_scene = bridged.json()
+        assert bridge_scene["title"] == "回头凝视阴影"
+        assert bridge_scene["shot_type"] == "reaction"
+        assert bridge_scene["scene_order"] == exp_data["scenes"][0]["scene_order"] + 1
+
+        after_bridge = client.get(f"/api/v3/novels/{pid}").json()
+        assert [s["title"] for s in after_bridge["scenes"]] == ["月台建立镜头", "回头凝视阴影", "挥剑迎击"]
+        orders = [s["scene_order"] for s in after_bridge["scenes"]]
+        assert orders == sorted(orders) and len(set(orders)) == 3
+
+        # 5. Append new chapter (追更)
+        appended = client.post(
+            f"/api/v3/novels/{pid}/chunks/append",
+            json={"source_text": "第二章 黎明将至\n\n雨终于停了，东方天际透出微弱鱼肚白。"},
+        )
+        assert appended.status_code == 200, appended.text
+        assert len(appended.json()["chunks"]) == 2
+        assert appended.json()["chunks"][1]["chapter_title"] == "第二章 黎明将至"
+
+        # 6. Convert prompt with Krea 2 model (verifies Scene Bible was injected into LLM prompt!)
+        conv = client.post(f"/api/v3/novels/{pid}/scenes/{first_scene_id}/prompt", json={})
+        assert conv.status_code == 200, conv.text
+        assert "drenched dark blue trench coat" in conv.json()["positive_prompt"]
+        assert any("torn drenched trench coat" in p for p in seen_prompts)
+
+        # 7. Send Krea 2 scene to workbench -> model_profile preserved & natural_text set
+        wb = client.post(f"/api/v3/novels/{pid}/scenes/{first_scene_id}/workspace", json={})
+        assert wb.status_code == 200, wb.text
+        assert wb.json()["workspace"]["draft"]["model_profile"] == "krea2_turbo_int8"
+        assert "暴雨夜的破旧月台" in wb.json()["workspace"]["draft"]["natural_text"]
+
+        # 8. Single-scene generate with draft resolution & Turbo override
+        submitted_payloads = []
+
+        class FakeSubmissionService:
+            def submit(self, payload, _idem_key, _kind, _prepare):
+                submitted_payloads.append(payload)
+                return {"id": "run_single_v2_001", "state": "queued"}
+
+        runtime.app.state.submission_service = FakeSubmissionService()
+        gen = client.post(
+            f"/api/v3/novels/{pid}/scenes/{first_scene_id}/generate",
+            json={
+                "remote_profile_id": "remote_1",
+                "workflow_profile_id": "krea2_turbo_int8",
+                "model_profile_override": "krea2_turbo_int8",
+                "width_override": 770,
+                "height_override": 590,
+            },
+        )
+        assert gen.status_code == 200, gen.text
+        assert gen.json()["run_id"] == "run_single_v2_001"
+        assert submitted_payloads[0].settings.width % 16 == 0
+        assert submitted_payloads[0].settings.height % 16 == 0
+        assert submitted_payloads[0].settings.width == 768
+        assert submitted_payloads[0].settings.height == 592
+
+        # 9. Update selected_image_url & caption_zh on scene
+        patched = client.put(
+            f"/api/v3/novels/{pid}/scenes/{first_scene_id}",
+            json={"caption_zh": "雨夜月台，冷风呼啸。", "selected_image_url": "/api/v3/artifacts/art_1/content"},
+        )
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["caption_zh"] == "雨夜月台，冷风呼啸。"
+        assert patched.json()["selected_image_url"] == "/api/v3/artifacts/art_1/content"

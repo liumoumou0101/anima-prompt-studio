@@ -24,14 +24,16 @@ class LLMService(OpenAICompatibleService):
     """
 
     @staticmethod
-    async def complete(*, messages, images=None, disable_thinking=True, timeout_s=120.0, task="rewrite"):
+    async def complete(*, messages, images=None, disable_thinking=True, timeout_s=120.0, task="rewrite",
+                       min_max_tokens: int | None = None, allow_length_truncation: bool = False):
         from ..config_manager import config_manager
         from .completion import complete
 
         config = LLMService._get_config()
         service = config_manager.get_service(config.get("provider", "")) or {}
         return await complete(config, service, messages=messages, images=images,
-                              disable_thinking=disable_thinking, timeout_s=timeout_s, task=task)
+                              disable_thinking=disable_thinking, timeout_s=timeout_s, task=task,
+                              min_max_tokens=min_max_tokens, allow_length_truncation=allow_length_truncation)
     
     @staticmethod
     def _get_config() -> Dict[str, Any]:

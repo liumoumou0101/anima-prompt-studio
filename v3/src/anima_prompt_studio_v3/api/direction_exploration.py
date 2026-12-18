@@ -616,6 +616,8 @@ async def _plan_outline_chunk(
                 disable_thinking=True,
                 task="rewrite",
                 timeout_s=90,
+                min_max_tokens=4096,
+                allow_length_truncation=True,
             ),
             timeout=95,
         )
@@ -764,6 +766,8 @@ async def expand_direction_batch(payload: DirectionBatchExpandRequest) -> dict[s
                     disable_thinking=True,
                     task="rewrite",
                     timeout_s=90,
+                    min_max_tokens=4096,
+                    allow_length_truncation=True,
                 ),
                 timeout=95,
             )
@@ -929,6 +933,8 @@ async def explore_directions(payload: DirectionExplorationRequest) -> dict[str, 
                     disable_thinking=True,
                     task="rewrite",
                     timeout_s=90,
+                    min_max_tokens=4096,
+                    allow_length_truncation=True,
                 ),
                 timeout=95,
             )

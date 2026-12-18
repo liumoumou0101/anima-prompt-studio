@@ -35,7 +35,9 @@ class CompletionError(RuntimeError):
 
 
 async def complete(config, service, *, messages, images=None, disable_thinking=True,
-                   timeout_s=120.0, task="rewrite"):
+                   timeout_s=120.0, task="rewrite",
+                   min_max_tokens: int | None = None,
+                   allow_length_truncation: bool = False):
     if task not in {"rewrite", "rewrite_review", "ingest", "prompt_ingest", "probe"} or not 0 < timeout_s <= 120:
         raise ValueError("无效的 LLM 任务或超时。")
     if not messages or any(message.get("role") not in {"system", "user", "assistant"}
@@ -79,8 +81,14 @@ async def complete(config, service, *, messages, images=None, disable_thinking=T
     payload = {"model": model, "messages": wire, "stream": True, **controls}
     advanced = {}
     if service.get("enable_advanced_params", False):
+        eff_max_tokens = config.get("max_tokens", 2000)
+        if isinstance(min_max_tokens, int) and min_max_tokens > 0:
+            try:
+                eff_max_tokens = max(int(eff_max_tokens or 0), min_max_tokens)
+            except (TypeError, ValueError):
+                eff_max_tokens = min_max_tokens
         advanced = {"temperature": config.get("temperature", 0.7), "top_p": config.get("top_p", 0.9),
-                    "num_predict" if native else "max_tokens": config.get("max_tokens", 2000)}
+                    "num_predict" if native else "max_tokens": eff_max_tokens}
         if native:
             payload["options"] = advanced
         else:
@@ -161,6 +169,7 @@ async def complete(config, service, *, messages, images=None, disable_thinking=T
             return {"text": text, "capabilities": {"vision": vision, "thinking_control": capability["mode"] != "unverified"}}
         parts = []
         chat_finished = stream_done
+        truncated_by_length = False
         for record in records:
             if record.get("error"):
                 raise CompletionError("LLM 未完成请求。", reason="incomplete_response")
@@ -172,7 +181,11 @@ async def complete(config, service, *, messages, images=None, disable_thinking=T
                 fragment = choice.get("delta", choice.get("message", {})).get("content", "")
                 finish_reason = choice.get("finish_reason")
                 if finish_reason is not None and finish_reason != "stop":
-                    raise CompletionError("LLM 返回被截断或未完成。", reason="incomplete_response")
+                    if allow_length_truncation and finish_reason == "length":
+                        truncated_by_length = True
+                        chat_finished = True
+                    else:
+                        raise CompletionError("LLM 返回被截断或未完成。", reason="incomplete_response")
                 chat_finished = chat_finished or finish_reason == "stop"
             if fragment is not None:
                 if not isinstance(fragment, str):
@@ -183,7 +196,11 @@ async def complete(config, service, *, messages, images=None, disable_thinking=T
         valid, text = postprocess_model_output("".join(parts), filter_thinking_output=True)
         if not valid or not text.strip():
             raise CompletionError("LLM 未返回有效内容。", reason="empty_response")
-        return {"text": text, "capabilities": {"vision": vision, "thinking_control": capability["mode"] != "unverified"}}
+        return {
+            "text": text,
+            "truncated": truncated_by_length,
+            "capabilities": {"vision": vision, "thinking_control": capability["mode"] != "unverified"},
+        }
 
     try:
         return await asyncio.wait_for(request(), timeout=timeout_s)
