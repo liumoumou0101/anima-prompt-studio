@@ -204,7 +204,104 @@ def delete_gallery_images_permanently(
             deleted.append(resolved)
         except (OSError, ValueError) as exc:
             failed.append((path, str(exc) or "图片不在当前图片保存目录内"))
+    if deleted:
+        _remove_empty_gallery_dirs(deleted, root)
     return deleted, failed
+
+
+def _remove_empty_gallery_dirs(deleted_files: list[Path], output_root: Path) -> None:
+    """Prune empty batch/date folders left behind after permanently deleting live gallery images."""
+    root = output_root.expanduser().resolve()
+    protected = {root, (root / TRASH_DIR_NAME).resolve(), (root / META_DIR_NAME).resolve()}
+    candidate_dirs: set[Path] = set()
+    for file_path in deleted_files:
+        current = file_path.parent
+        while current != root and current not in protected:
+            try:
+                current.relative_to(root)
+            except ValueError:
+                break
+            candidate_dirs.add(current)
+            current = current.parent
+    for directory in sorted(candidate_dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def cleanup_orphaned_meta_files(
+    output_root: Path,
+    candidate_run_ids: set[str],
+    *,
+    trash_originals: set[str] | None = None,
+) -> int:
+    """Remove .anima_meta sidecar pairs whose listed artifacts are all gone from disk and trash."""
+    import json
+
+    if not candidate_run_ids:
+        return 0
+    root = output_root.expanduser().resolve()
+    meta_dir = root / META_DIR_NAME
+    if not meta_dir.is_dir():
+        return 0
+
+    if trash_originals is None:
+        trash_originals = set()
+        trash_root = root / TRASH_DIR_NAME
+        if trash_root.is_dir():
+            for path in trash_root.rglob("*"):
+                if path.is_file() and path.suffix.casefold() in IMAGE_SUFFIXES:
+                    try:
+                        rel = path.resolve().relative_to(trash_root.resolve())
+                        if len(rel.parts) > 1:
+                            trash_originals.add(Path(*rel.parts[1:]).as_posix().casefold())
+                    except (OSError, ValueError):
+                        continue
+
+    removed = 0
+    for run_id in candidate_run_ids:
+        safe_id = str(run_id or "").strip()
+        if not safe_id or "/" in safe_id or "\\" in safe_id or ".." in safe_id:
+            continue
+        manifest = meta_dir / f"{safe_id}.manifest.json"
+        if not manifest.is_file():
+            continue
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        artifacts = payload.get("artifacts") if isinstance(payload, dict) else None
+        if not isinstance(artifacts, list) or not artifacts:
+            continue
+        still_referenced = False
+        for item in artifacts:
+            if not isinstance(item, dict):
+                continue
+            local_path = item.get("local_path")
+            if not isinstance(local_path, str) or not local_path.strip():
+                continue
+            artifact_path = Path(local_path)
+            if artifact_path.is_file():
+                still_referenced = True
+                break
+            try:
+                rel_key = artifact_path.expanduser().resolve().relative_to(root).as_posix().casefold()
+                if rel_key in trash_originals:
+                    still_referenced = True
+                    break
+            except (OSError, ValueError):
+                pass
+        if still_referenced:
+            continue
+        for sidecar in (manifest, meta_dir / f"{safe_id}.workflow_api.json"):
+            try:
+                if sidecar.is_file():
+                    sidecar.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    return removed
 
 
 def _remove_empty_trash_dirs(trash_root: Path) -> None:

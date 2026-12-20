@@ -270,4 +270,167 @@ describe("DirectionExplorationModal", () => {
     expect(screen.getByText(/#3 创意路线3/)).toBeTruthy();
     expect(screen.queryByText(/#1 创意路线1/)).toBeNull();
   });
+
+  it("submits preview runs to preferredEnvironmentId even if currentTarget came from an offline remote", async () => {
+    const offlineTarget: GenerationTarget = {
+      ...ANIMA_TARGETS[1],
+      remote_profile_id: "offline-ssh-1",
+      remote_display_name: "Offline SSH",
+      availability: "unavailable",
+    };
+    const submittedRemotes: string[] = [];
+
+    apiRequestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/v3/workbench/explore-directions") {
+        return {
+          family: "anima",
+          axis: "auto",
+          directions: [
+            {
+              id: "dir_1",
+              title: "方向一",
+              angle_tag: "特写",
+              summary: "摘要一",
+              contrast_point: "对比一",
+              positive: "1girl, test prompt 1",
+              negative: "",
+              warnings: [],
+            },
+          ],
+        };
+      }
+      if (path === "/api/v3/direct-prompt/runs") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        submittedRemotes.push(body.remote_profile_id);
+        return { id: "run_live_1", state: "completed", progress: 1, status_message: "已完成", artifact_count: 1 };
+      }
+      if (path === "/api/v3/generation-runs/run_live_1") {
+        return { id: "run_live_1", state: "completed", progress: 1, status_message: "已完成", artifact_count: 1 };
+      }
+      if (path === "/api/v3/generation-runs/run_live_1/artifacts") {
+        return { items: [{ id: "a1", removed: false, content_url: "/img.png", thumbnail_url: "/thumb.png" }] };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    render(
+      <DirectionExplorationModal
+        open={true}
+        family="anima"
+        familyLabel="ANIMA"
+        initialSourceText="测试角色"
+        currentPositive=""
+        currentNegative=""
+        currentModelProfile="anima_turbo_v1_2"
+        currentModelLabel="ANIMA Turbo v1.2"
+        allTargets={[offlineTarget, ANIMA_TARGETS[1]]}
+        currentTarget={offlineTarget}
+        preferredEnvironmentId="colab-1"
+        baseSettings={{ width: 896, height: 1152, steps: 10, cfg: 1 }}
+        projectName="ANIMA"
+        canGenerate={true}
+        onClose={() => {}}
+        onAdopt={() => {}}
+        onAdoptAndRefine={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "生成 3 条方向方案" }));
+    expect(await screen.findByText(/#1 方向一/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "全方向一键出图（1 张）" }));
+    await waitFor(() => expect(submittedRemotes).toEqual(["colab-1"]));
+  });
+
+  it("prefetches direction #2 while direction #1 is still running and keeps #3 waiting in a 2-slot sliding window", async () => {
+    const submittedOrder: string[] = [];
+    const runStatesById: Record<string, string> = {};
+
+    apiRequestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/v3/workbench/explore-directions") {
+        return {
+          family: "anima",
+          axis: "auto",
+          directions: [1, 2, 3].map((n) => ({
+            id: `dir_${n}`,
+            title: `方向${n}`,
+            angle_tag: "特写",
+            summary: `摘要${n}`,
+            contrast_point: `对比${n}`,
+            positive: `1girl, prompt ${n}`,
+            negative: "",
+            warnings: [],
+          })),
+        };
+      }
+      if (path === "/api/v3/direct-prompt/runs") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        const idx = submittedOrder.length + 1;
+        const runId = `run_pipe_${idx}`;
+        submittedOrder.push(body.positive_prompt);
+        runStatesById[runId] = "running";
+        return { id: runId, state: "queued", progress: 0.1, status_message: "已排队", artifact_count: 0 };
+      }
+      if (path.startsWith("/api/v3/generation-runs/") && path.endsWith("/artifacts")) {
+        return { items: [{ id: "a1", removed: false, content_url: "/img.png", thumbnail_url: "/thumb.png" }] };
+      }
+      if (path.startsWith("/api/v3/generation-runs/")) {
+        const runId = path.split("/").pop() || "";
+        const st = runStatesById[runId] || "running";
+        return {
+          id: runId,
+          state: st,
+          progress: st === "completed" ? 1 : 0.4,
+          status_message: st === "completed" ? "已完成" : "生成中",
+          artifact_count: st === "completed" ? 1 : 0,
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    render(
+      <DirectionExplorationModal
+        open={true}
+        family="anima"
+        familyLabel="ANIMA"
+        initialSourceText="测试角色"
+        currentPositive=""
+        currentNegative=""
+        currentModelProfile="anima_turbo_v1_2"
+        currentModelLabel="ANIMA Turbo v1.2"
+        allTargets={ANIMA_TARGETS}
+        currentTarget={ANIMA_TARGETS[1]}
+        preferredEnvironmentId="colab-1"
+        baseSettings={{ width: 896, height: 1152, steps: 10, cfg: 1 }}
+        projectName="ANIMA"
+        canGenerate={true}
+        onClose={() => {}}
+        onAdopt={() => {}}
+        onAdoptAndRefine={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "生成 3 条方向方案" }));
+    expect(await screen.findByText(/#3 方向3/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "全方向一键出图（3 张）" }));
+
+    // Direction #1 AND prefetched direction #2 should BOTH be submitted in order while #1 is still running,
+    // while direction #3 waits until a slot opens.
+    await waitFor(() => expect(submittedOrder).toEqual(["1girl, prompt 1", "1girl, prompt 2"]));
+    expect(submittedOrder).toHaveLength(2);
+
+    // Complete #1 -> #3 gets submitted into the freed prefetch slot
+    runStatesById["run_pipe_1"] = "completed";
+    await waitFor(() => expect(submittedOrder).toEqual(["1girl, prompt 1", "1girl, prompt 2", "1girl, prompt 3"]), {
+      timeout: 3000,
+    });
+
+    // Complete #2 and #3 cleanly
+    runStatesById["run_pipe_2"] = "completed";
+    runStatesById["run_pipe_3"] = "completed";
+    await waitFor(() => expect(screen.getByRole("button", { name: "全方向一键出图（3 张）" })).toBeTruthy(), {
+      timeout: 3000,
+    });
+  });
 });

@@ -111,8 +111,27 @@ function targetForCreation(value:LocalConversation,targets:GenerationTarget[]) {
   if(value.model===LEGACY_AESTHETIC)return undefined;
   const compatible=targets.filter(item=>item.compatible_model_profiles.includes(value.model));
   const workflowId=value.settings.creation_configuration?.workflow.id??value.settings.workflow_profile_id;
-  return compatible.find(item=>item.workflow_profile_id===workflowId)
-    ||(!workflowId?defaultTarget(compatible):undefined);
+  const policy=value.settings.execution_policy;
+  const preferredEnvIds=policy?.mode==="pinned"
+    ? [policy.environmentId]
+    : policy?.mode==="auto" && policy.preferredEnvironmentIds.length
+      ? policy.preferredEnvironmentIds
+      : value.settings.remote_profile_id
+        ? [value.settings.remote_profile_id]
+        : [];
+  if(workflowId){
+    for(const envId of preferredEnvIds){
+      const pinnedMatch=compatible.find(item=>item.remote_profile_id===envId && item.workflow_profile_id===workflowId);
+      if(pinnedMatch)return pinnedMatch;
+    }
+    const readyMatch=compatible.find(item=>item.workflow_profile_id===workflowId && targetReady(item));
+    return readyMatch || compatible.find(item=>item.workflow_profile_id===workflowId);
+  }
+  for(const envId of preferredEnvIds){
+    const envTargets=compatible.filter(item=>item.remote_profile_id===envId);
+    if(envTargets.length)return defaultTarget(envTargets);
+  }
+  return defaultTarget(compatible);
 }
 
 function newModelSettings(model:string, targets:GenerationTarget[]) {
@@ -1463,7 +1482,11 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         })()}
         allTargets={targets}
         currentTarget={target || null}
-        preferredEnvironmentId={executionPolicy.mode === "pinned" ? executionPolicy.environmentId : null}
+        preferredEnvironmentId={
+          executionPolicy.mode === "pinned"
+            ? executionPolicy.environmentId
+            : executionPolicy.preferredEnvironmentIds[0] || target?.remote_profile_id || null
+        }
         baseSettings={configuration && configurationValid ? configurationToGenerationPayload(configuration, parameterSchema) : local.settings}
         projectName={record.title || "ANIMA"}
         loraSelection={

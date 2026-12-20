@@ -129,7 +129,7 @@ export function DirectionExplorationModal({
 
   const exploreAbortRef = useRef<AbortController | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
-  const activeRunIdRef = useRef<string | null>(null);
+  const activeRunIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -482,8 +482,16 @@ export function DirectionExplorationModal({
       };
     }
     if (!currentTarget) return null;
+    const effectiveTarget =
+      preferredEnvironmentId && currentTarget.remote_profile_id !== preferredEnvironmentId
+        ? mergedTargets.find(
+            (t) =>
+              t.remote_profile_id === preferredEnvironmentId &&
+              t.workflow_profile_id === currentTarget.workflow_profile_id,
+          ) || { ...currentTarget, remote_profile_id: preferredEnvironmentId }
+        : currentTarget;
     return {
-      target: currentTarget,
+      target: effectiveTarget,
       modelProfile: currentModelProfile,
       label: currentModelLabel,
       dimLabel,
@@ -527,45 +535,86 @@ export function DirectionExplorationModal({
       return next;
     });
 
+    let cursor = 0;
+    let submittedCount = 0;
     let completedInBatch = 0;
     let consecutiveFailures = 0;
+    let submitChain: Promise<void> = Promise.resolve();
+    const PREFETCH_WINDOW = 2;
 
-    try {
-      for (let idx = 0; idx < runnable.length; idx += 1) {
+    const cancelActiveRuns = () => {
+      for (const runId of activeRunIdsRef.current) {
+        void cancelExplorationRun(runId);
+      }
+    };
+
+    const worker = async () => {
+      while (true) {
+        if (controller.signal.aborted) return;
+        const idx = cursor;
+        if (idx >= runnable.length) return;
+        cursor += 1;
         const item = runnable[idx];
-        if (controller.signal.aborted) {
-          setRunStates((prev) => ({
-            ...prev,
-            [item.id]: { ...prev[item.id], status: "canceled", statusMessage: "已停止" },
-          }));
-          continue;
-        }
-        setBatchProgress({ current: idx + 1, completed: completedInBatch, total: runnable.length });
-        try {
+
+        let createdId: string | null = null;
+        let submitError: unknown = null;
+
+        // Serialize only the submit call so backend/ComfyUI always receives 1 -> 2 -> 3 in order,
+        // while keeping up to 2 runs in-flight (1 rendering on GPU + 1 prefetched in ComfyUI queue).
+        const step = submitChain.then(async () => {
+          if (controller.signal.aborted || !mountedRef.current) return;
+          submittedCount += 1;
+          const isPrefetch = submittedCount - completedInBatch > 1;
+          setBatchProgress({ current: submittedCount, completed: completedInBatch, total: runnable.length });
           setRunStates((prev) => ({
             ...prev,
             [item.id]: {
-              status: "running",
+              status: isPrefetch ? "queued" : "running",
               progress: 0.05,
-              statusMessage: `提交中（${execTarget.label} · ${execTarget.dimLabel}）…`,
+              statusMessage: isPrefetch
+                ? `预提交排队中（${execTarget.label} · ${execTarget.dimLabel}）…`
+                : `提交中（${execTarget.label} · ${execTarget.dimLabel}）…`,
               usedModelLabel: execTarget.label,
               usedDimensions: execTarget.dimLabel,
             },
           }));
-          const created = await submitExplorationPreviewRun({
-            positive: item.positive,
-            negative: item.negative,
-            modelProfile: execTarget.modelProfile,
-            remoteProfileId: execTarget.target.remote_profile_id,
-            workflowProfileId: execTarget.target.workflow_profile_id,
-            settings: execTarget.settings,
-            projectName,
-            loraSelection: activeLoraSelection,
-          });
-          if (!mountedRef.current) return;
-          activeRunIdRef.current = created.id;
+          try {
+            const created = await submitExplorationPreviewRun({
+              positive: item.positive,
+              negative: item.negative,
+              modelProfile: execTarget.modelProfile,
+              remoteProfileId: execTarget.target.remote_profile_id,
+              workflowProfileId: execTarget.target.workflow_profile_id,
+              settings: execTarget.settings,
+              projectName,
+              loraSelection: activeLoraSelection,
+            });
+            createdId = created.id;
+            activeRunIdsRef.current.add(created.id);
+            if (controller.signal.aborted) {
+              void cancelExplorationRun(created.id);
+            }
+          } catch (caught) {
+            submitError = caught;
+          }
+        });
+        submitChain = step.catch(() => undefined);
+        await step;
 
-          const { run, imageUrl, thumbnailUrl } = await pollExplorationRun(created.id, {
+        if (!mountedRef.current) return;
+        if (controller.signal.aborted && !createdId && !submitError) {
+          setRunStates((prev) => ({
+            ...prev,
+            [item.id]: { ...prev[item.id], status: "canceled", statusMessage: "已停止" },
+          }));
+          return;
+        }
+
+        try {
+          if (submitError) throw submitError;
+          if (!createdId) continue;
+
+          const { run, imageUrl, thumbnailUrl } = await pollExplorationRun(createdId, {
             signal: controller.signal,
             onProgress: (latest) => {
               if (!mountedRef.current) return;
@@ -573,7 +622,7 @@ export function DirectionExplorationModal({
                 ...prev,
                 [item.id]: {
                   ...prev[item.id],
-                  status: latest.state === "queued" ? "queued" : "running",
+                  status: latest.state === "queued" || latest.state === "draft" ? "queued" : "running",
                   runId: latest.id,
                   progress: latest.progress,
                   statusMessage: latest.status_message || latest.state,
@@ -581,13 +630,13 @@ export function DirectionExplorationModal({
               }));
             },
           });
-          activeRunIdRef.current = null;
+          activeRunIdsRef.current.delete(createdId);
           if (!mountedRef.current) return;
 
           if (run.state === "completed") {
             consecutiveFailures = 0;
             completedInBatch += 1;
-            setBatchProgress({ current: idx + 1, completed: completedInBatch, total: runnable.length });
+            setBatchProgress({ current: submittedCount, completed: completedInBatch, total: runnable.length });
             setRunStates((prev) => ({
               ...prev,
               [item.id]: {
@@ -626,20 +675,21 @@ export function DirectionExplorationModal({
                 usedDimensions: execTarget.dimLabel,
               },
             }));
-            if (consecutiveFailures >= 2 && idx + 1 < runnable.length) {
+            if (consecutiveFailures >= 2 && cursor < runnable.length) {
               setError(`连续 ${consecutiveFailures} 张出图失败（${msg}），已自动暂停剩余队列，请检查 Colab 连接或模型状态。`);
               controller.abort();
+              cancelActiveRuns();
             }
           }
         } catch (caught) {
-          activeRunIdRef.current = null;
+          if (createdId) activeRunIdsRef.current.delete(createdId);
           if (!mountedRef.current) return;
           if (caught instanceof DOMException && caught.name === "AbortError") {
             setRunStates((prev) => ({
               ...prev,
               [item.id]: { ...prev[item.id], status: "canceled", statusMessage: "已停止" },
             }));
-            continue;
+            return;
           }
           const msg = formatExploreError(caught, "提交失败");
           consecutiveFailures += 1;
@@ -653,14 +703,30 @@ export function DirectionExplorationModal({
               usedDimensions: execTarget.dimLabel,
             },
           }));
-          if (consecutiveFailures >= 2 && idx + 1 < runnable.length) {
+          if (consecutiveFailures >= 2 && cursor < runnable.length) {
             setError(`连续 ${consecutiveFailures} 张提交失败（${msg}），已自动暂停剩余队列。`);
             controller.abort();
+            cancelActiveRuns();
           }
         }
       }
+    };
+
+    try {
+      const workerCount = Math.min(PREFETCH_WINDOW, runnable.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (mountedRef.current && controller.signal.aborted && cursor < runnable.length) {
+        setRunStates((prev) => {
+          const next = { ...prev };
+          for (let i = cursor; i < runnable.length; i += 1) {
+            const unstarted = runnable[i];
+            next[unstarted.id] = { ...next[unstarted.id], status: "canceled", statusMessage: "已停止" };
+          }
+          return next;
+        });
+      }
     } finally {
-      activeRunIdRef.current = null;
+      activeRunIdsRef.current.clear();
       if (mountedRef.current) {
         setBatchRunning(false);
         setBatchProgress(null);
@@ -670,8 +736,8 @@ export function DirectionExplorationModal({
 
   function handleStopBatch() {
     batchAbortRef.current?.abort();
-    if (activeRunIdRef.current) {
-      void cancelExplorationRun(activeRunIdRef.current);
+    for (const runId of activeRunIdsRef.current) {
+      void cancelExplorationRun(runId);
     }
   }
 

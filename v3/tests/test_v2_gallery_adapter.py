@@ -314,3 +314,79 @@ def test_restore_reports_source_identity_even_when_destination_is_renamed(tmp_pa
     assert result["restored"] != [relative]
     assert image.read_bytes() == b"new image at original path"
     assert (root / result["restored"][0]).is_file()
+
+
+def test_empty_trash_true_count_custom_thumb_purge_and_orphan_meta_cleanup(tmp_path: Path) -> None:
+    import json
+    from PIL import Image
+    from anima_prompt_studio.services.gallery_assets import META_DIR_NAME
+
+    database, root, image1 = make_gallery(tmp_path)
+    # Add a second sibling image in a separate subfolder to test empty-dir pruning & shared meta
+    batch_dir = root / "2026-12-20" / "batch_a"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    img2 = batch_dir / "img2.png"
+    img3 = batch_dir / "img3.png"
+    Image.new("RGB", (64, 64), "navy").save(img2)
+    Image.new("RGB", (64, 64), "teal").save(img3)
+
+    # Create a manifest referencing image1 + matching SQLite artifact row (will become orphaned when image1 is deleted)
+    from anima_prompt_studio.domain.execution_models import GenerationArtifact
+
+    meta_dir = root / META_DIR_NAME
+    meta_dir.mkdir(parents=True, exist_ok=True)
+    run_id = "run-v3-1"
+    repo = SQLiteRepository(database)
+    try:
+        repo.save_generation_artifact(
+            GenerationArtifact(
+                generation_run_id=run_id,
+                node_id="10",
+                remote_filename="result.png",
+                local_path=str(image1),
+            )
+        )
+    finally:
+        repo.close()
+    manifest = meta_dir / f"{run_id}.manifest.json"
+    workflow_sidecar = meta_dir / f"{run_id}.workflow_api.json"
+    manifest.write_text(json.dumps({"artifacts": [{"local_path": str(image1)}]}), encoding="utf-8")
+    workflow_sidecar.write_text("{}", encoding="utf-8")
+
+    service = V2GalleryReadService(database, root)
+    # Generate a custom-sized thumbnail (412) and confirm it is remembered and purged
+    custom_thumb = service.resolve_thumbnail(img2.relative_to(root).as_posix(), 412)
+    assert custom_thumb is not None and custom_thumb.is_file()
+
+    # Delete img2 directly -> custom thumbnail purged; batch_dir still has img3 so dir stays
+    direct = service.delete_permanently([img2.relative_to(root).as_posix()])
+    assert direct["deleted"] == [img2.relative_to(root).as_posix()]
+    assert not custom_thumb.exists()
+    assert batch_dir.is_dir()
+
+    # Delete img3 directly -> batch_dir becomes empty and is pruned
+    direct2 = service.delete_permanently([img3.relative_to(root).as_posix()])
+    assert direct2["deleted"] == [img3.relative_to(root).as_posix()]
+    assert not batch_dir.exists()
+
+    # Move image1 + 2 more images to trash and verify list_trash(limit=1) reports true trash_count=3
+    extra1 = root / "extra1.png"
+    extra2 = root / "extra2.png"
+    Image.new("RGB", (48, 48), "red").save(extra1)
+    Image.new("RGB", (48, 48), "green").save(extra2)
+    service.move_to_trash([image1.relative_to(root).as_posix(), "extra1.png", "extra2.png"])
+    # Manifest must STILL exist while image1 is in trash!
+    assert manifest.is_file()
+
+    paged = service.list_trash(limit=1)
+    assert len(paged["items"]) == 1
+    assert paged["trash_count"] == 3
+    assert paged["has_more"] is True
+
+    # Empty entire trash in one call
+    emptied = service.empty_trash()
+    assert emptied == {"deleted_count": 3, "failed": [], "trash_count": 0}
+    assert service.list_trash(limit=10)["trash_count"] == 0
+    # Orphaned manifest + workflow sidecar are cleaned up once image1 is permanently gone
+    assert not manifest.exists()
+    assert not workflow_sidecar.exists()

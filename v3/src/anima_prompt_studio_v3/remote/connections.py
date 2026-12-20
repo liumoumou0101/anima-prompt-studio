@@ -123,6 +123,9 @@ def verify_run_runtime_identity(client, profile, run):
         raise ComfyAPIError('云端运行时与任务快照不符，不能恢复旧任务。', code='runtime_identity_mismatch')
     if identity:
         snapshot['observed_runtime_id'] = identity
+    # Allow the immediately following POST /prompt on this same client (within a few seconds)
+    # to reuse this live verification instead of paying a second /_moss/info round-trip.
+    client._preverified_submit_once = True
 
 
 def validate_http_session(run, profile):

@@ -48,7 +48,7 @@ class RemoteExecutionCoordinator:
         tunnel_factory: Callable[[RemoteProfile], object] = SshTunnel,
         client_factory: Callable[[str], ComfyUIClient] = ComfyUIClient,
         on_update: Callable[[GenerationRun], None] | None = None,
-        poll_interval: float = 1.5,
+        poll_interval: float = 0.7,
         identity_database: Path | None = None,
     ) -> None:
         self.organizer = organizer or ResultOrganizer()
@@ -61,6 +61,10 @@ class RemoteExecutionCoordinator:
         self._cancel = threading.Event()
         self._active_client: ComfyUIClient | None = None
         self._active_prompt_id = ""
+        self._submit_gate: threading.Lock | None = None
+
+    def set_submit_gate(self, gate: threading.Lock | None) -> None:
+        self._submit_gate = gate
 
     def cancel(self) -> None:
         self._cancel.set()
@@ -131,13 +135,17 @@ class RemoteExecutionCoordinator:
         *,
         resume: bool,
     ) -> ExecutionResult:
-        self._cancel.clear()
         artifacts: list[GenerationArtifact] = []
         preparation_started = time.monotonic()
         timing = {}
         run.request_json.setdefault("execution_timings", []).append(timing)
         preparation_scope = ExitStack()
+        submit_scope = ExitStack()
         try:
+            if not resume and self._submit_gate is not None:
+                submit_scope.enter_context(self._submit_gate)
+                if self._cancel.is_set():
+                    raise ComfyAPIError("排队任务已取消。", code="canceled")
             budget = preparation_scope.enter_context(DirectPreparationBudget()) if (
                 not resume and run.request_json.get("preparation_policy") == "direct-fast-v1") else None
             self._update(run, GenerationRunState.CONNECTING, "正在连接 ComfyUI", 0.05)
@@ -205,6 +213,7 @@ class RemoteExecutionCoordinator:
                     timing["prepare_total_ms"] = round((time.monotonic() - preparation_started) * 1000, 3)
                     self._active_prompt_id = run.remote_prompt_id
                     self._update(run, GenerationRunState.QUEUED, "已提交到 ComfyUI 队列", 0.2)
+                    submit_scope.close()
                 else:
                     self._active_prompt_id = run.remote_prompt_id
                     self._update(run, GenerationRunState.QUEUED, "正在恢复云端任务", max(run.progress, 0.2))
@@ -285,6 +294,7 @@ class RemoteExecutionCoordinator:
             self._update(run, GenerationRunState.FAILED, str(exc), run.progress)
             raise RemoteExecutionError(str(exc), run) from exc
         finally:
+            submit_scope.close()
             preparation_scope.close()
             self._active_client = None
             self._active_prompt_id = ""

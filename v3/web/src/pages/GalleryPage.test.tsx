@@ -484,3 +484,35 @@ it("marquee selects rendered cards, supports additive selection and Escape rollb
     expect(screen.getByText("已选择 1 项")).toBeInTheDocument();
   } finally {window.PointerEvent = originalPointer;}
 });
+
+it("paginates trash grid with lazy images and empties the entire trash bin in one click", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  const trashItems = Array.from({length: 95}, (_, idx) => ({
+    id: `batch/img_${idx}.png`,
+    path: `batch/img_${idx}.png`,
+    original_path: `img_${idx}.png`,
+    name: `img_${idx}.png`,
+    byte_size: 1024,
+    created_at: 1700000000 + idx,
+    content_url: `/api/v3/gallery/trash/content?path=batch/img_${idx}.png`,
+    thumbnail_url: `/api/v3/gallery/trash/thumbnail?path=batch/img_${idx}.png&size=640`,
+  }));
+  const fetchMock = vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(JSON.stringify({items: assets, projects: [], models: [], trash_count: 95})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({items: trashItems, trash_count: 95})))
+    .mockResolvedValueOnce(new Response(JSON.stringify({deleted_count: 95, failed: [], trash_count: 0})));
+
+  render(<GalleryPage enabled />);
+  await screen.findByAltText("one.png");
+  fireEvent.click(screen.getByRole("button", {name: /画廊回收站/}));
+
+  expect(await screen.findByText("回收站已显示 80 / 95 张")).toBeInTheDocument();
+  const firstTrashImg = screen.getByAltText("img_0.png");
+  expect(firstTrashImg).toHaveAttribute("loading", "lazy");
+  expect(screen.queryByAltText("img_94.png")).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", {name: "清空回收站"}));
+  expect(await screen.findByText("已清空回收站，共永久删除 95 张图片。")).toBeInTheDocument();
+  expect(screen.getByText("画廊回收站是空的")).toBeInTheDocument();
+  expect(fetchMock.mock.calls[2][0]).toBe("/api/v3/gallery/trash/empty");
+});

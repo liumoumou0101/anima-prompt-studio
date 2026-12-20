@@ -323,7 +323,7 @@ export async function pollExplorationRun(
     onProgress?: (run: GenerationRunRecord) => void;
   } = {},
 ): Promise<{ run: GenerationRunRecord; imageUrl?: string; thumbnailUrl?: string }> {
-  const intervalMs = options.intervalMs ?? 1500;
+  const intervalMs = options.intervalMs ?? 700;
   const maxWaitMs = options.maxWaitMs ?? 10 * 60 * 1000;
   const startedAt = Date.now();
 

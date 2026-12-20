@@ -46,6 +46,7 @@ class ComfyUIClient:
         self._runtime_profile = None
         self._observed_runtime_id = None
         self._identity_verified_at: float = 0.0
+        self._preverified_submit_once: bool = False
         self._preflight_cached: bool = False
 
     def validate_environment(self) -> EnvironmentReport:
@@ -508,13 +509,25 @@ class ComfyUIClient:
 
     def _request(self, method, url, **options):
         if self._runtime_profile is not None and not url.endswith('/_moss/info'):
-            # Mutating submissions (POST /prompt, /upload/image) always verify live
-            # identity; read-only polling and downloads reuse a recent verification.
-            must_verify = (
-                method.lower() != 'get'
-                or self._identity_verified_at <= 0.0
-                or (time.monotonic() - self._identity_verified_at) > self.IDENTITY_READ_CACHE_SECONDS
+            # Mutating submissions (POST /prompt, /upload/image) verify live identity;
+            # a one-shot receipt set moments earlier by verify_run_runtime_identity avoids
+            # paying two back-to-back /_moss/info round-trips for the same run.
+            is_mutating = method.lower() != 'get'
+            verified_recently = (
+                self._identity_verified_at > 0.0
+                and (time.monotonic() - self._identity_verified_at) <= 5.0
             )
+            if is_mutating and self._preverified_submit_once and verified_recently:
+                self._preverified_submit_once = False
+                must_verify = False
+            else:
+                if is_mutating:
+                    self._preverified_submit_once = False
+                must_verify = (
+                    is_mutating
+                    or self._identity_verified_at <= 0.0
+                    or (time.monotonic() - self._identity_verified_at) > self.IDENTITY_READ_CACHE_SECONDS
+                )
             if must_verify:
                 from .connections import read_runtime_identity
                 read_runtime_identity(self, self._runtime_profile)

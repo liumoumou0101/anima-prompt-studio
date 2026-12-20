@@ -15,6 +15,7 @@ from anima_prompt_studio.services.gallery_assets import (
     IMAGE_SUFFIXES,
     META_DIR_NAME,
     TRASH_DIR_NAME,
+    cleanup_orphaned_meta_files,
     delete_gallery_images_permanently,
     delete_images_permanently,
     move_images_to_trash,
@@ -580,8 +581,7 @@ class V2GalleryReadService:
                 failed.append({"path": relative, "error": "图片不存在、越界或不在画廊中"})
                 continue
             valid.append((relative, resolved))
-        for _, path in valid:
-            self.thumbnail_cache.purge(path)
+        self.thumbnail_cache.purge_many([(path, ()) for _, path in valid])
         deleted, delete_failed = delete_gallery_images_permanently([path for _, path in valid], self.output_root)
         deleted_keys = {str(path.resolve()).casefold() for path in deleted}
         deleted_originals = sorted(
@@ -604,23 +604,27 @@ class V2GalleryReadService:
                         self._cached_filesystem.pop(relative, None)
 
             self._update_cached_payload(remove_deleted)
+            self._cleanup_orphaned_meta(deleted_originals)
         return {"deleted": deleted_originals, "failed": failed}
 
     def list_trash(self, *, limit: int = 500) -> dict[str, object]:
         trash_root = self.output_root / TRASH_DIR_NAME
         items: list[dict[str, object]] = []
+        total_count = 0
         if trash_root.is_dir():
             try:
-                paths = sorted(
+                all_paths = sorted(
                     (path for path in trash_root.rglob("*") if path.is_file() and path.suffix.casefold() in IMAGE_SUFFIXES),
                     key=lambda path: path.stat().st_mtime,
                     reverse=True,
-                )[:limit]
+                )
             except OSError:
-                paths = []
-            for path in paths:
+                all_paths = []
+            total_count = len(all_paths)
+            resolved_trash_root = trash_root.resolve()
+            for path in all_paths[:limit]:
                 try:
-                    relative = path.resolve().relative_to(trash_root.resolve()).as_posix()
+                    relative = path.resolve().relative_to(resolved_trash_root).as_posix()
                     parts = Path(relative).parts
                     original = Path(*parts[1:]).as_posix() if len(parts) > 1 else path.name
                     stat = path.stat()
@@ -636,7 +640,7 @@ class V2GalleryReadService:
                     "content_url": f"/api/v3/gallery/trash/content?path={_query_value(relative)}",
                     "thumbnail_url": f"/api/v3/gallery/trash/thumbnail?path={_query_value(relative)}&size=640",
                 })
-        return {"items": items, "trash_count": len(items)}
+        return {"items": items, "trash_count": total_count, "has_more": total_count > len(items)}
 
     def restore_from_trash(self, relative_paths: list[str]) -> dict[str, object]:
         requested = list(dict.fromkeys(Path(path).as_posix() for path in relative_paths if path))
@@ -659,25 +663,114 @@ class V2GalleryReadService:
     def delete_from_trash(self, relative_paths: list[str]) -> dict[str, object]:
         requested = list(dict.fromkeys(Path(path).as_posix() for path in relative_paths if path))
         resolved: list[Path] = []
+        purge_entries: list[tuple[Path, tuple[Path, ...]]] = []
         for relative in requested:
             path = resolve_gallery_trash_image(relative, self.output_root)
             if path is None:
                 continue
             parts = Path(relative).parts
             aliases = (self.output_root.joinpath(*parts[1:]),) if len(parts) > 1 else ()
-            self.thumbnail_cache.purge(path, aliases=aliases)
+            purge_entries.append((path, aliases))
             resolved.append(path)
+        self.thumbnail_cache.purge_many(purge_entries)
         deleted, failed = delete_images_permanently(resolved, self.output_root)
         if deleted:
             deleted_count = len(deleted)
             self._update_cached_payload(lambda payload: payload.update({
                 "trash_count": max(0, int(payload.get("trash_count") or 0) - deleted_count),
             }))
-        trash_root = self.output_root / TRASH_DIR_NAME
+        trash_root = (self.output_root / TRASH_DIR_NAME).resolve()
+        deleted_relatives = [path.relative_to(trash_root).as_posix() for path in deleted]
+        if deleted_relatives:
+            deleted_originals = [
+                Path(*Path(rel).parts[1:]).as_posix()
+                for rel in deleted_relatives
+                if len(Path(rel).parts) > 1
+            ]
+            self._cleanup_orphaned_meta(deleted_originals)
         return {
-            "deleted": [path.relative_to(trash_root).as_posix() for path in deleted],
+            "deleted": deleted_relatives,
             "failed": [{"path": str(path), "error": error} for path, error in failed],
         }
+
+    def empty_trash(self) -> dict[str, object]:
+        """Permanently delete every image currently inside the gallery trash directory."""
+        trash_root = (self.output_root / TRASH_DIR_NAME).resolve()
+        if not trash_root.is_dir():
+            self._update_cached_payload(lambda payload: payload.update({"trash_count": 0}))
+            return {"deleted_count": 0, "failed": [], "trash_count": 0}
+        try:
+            all_paths = [
+                path for path in trash_root.rglob("*")
+                if path.is_file() and path.suffix.casefold() in IMAGE_SUFFIXES
+            ]
+        except OSError:
+            all_paths = []
+        if not all_paths:
+            self._update_cached_payload(lambda payload: payload.update({"trash_count": 0}))
+            return {"deleted_count": 0, "failed": [], "trash_count": 0}
+
+        purge_entries: list[tuple[Path, tuple[Path, ...]]] = []
+        original_relatives: list[str] = []
+        for path in all_paths:
+            try:
+                rel = path.resolve().relative_to(trash_root)
+                aliases = (self.output_root.joinpath(*rel.parts[1:]),) if len(rel.parts) > 1 else ()
+                if len(rel.parts) > 1:
+                    original_relatives.append(Path(*rel.parts[1:]).as_posix())
+            except (OSError, ValueError):
+                aliases = ()
+            purge_entries.append((path, aliases))
+
+        self.thumbnail_cache.purge_many(purge_entries)
+        deleted, failed = delete_images_permanently(all_paths, self.output_root)
+        remaining = max(0, len(all_paths) - len(deleted))
+        self._update_cached_payload(lambda payload: payload.update({"trash_count": remaining}))
+        if deleted and original_relatives:
+            self._cleanup_orphaned_meta(original_relatives, trash_originals=set() if remaining == 0 else None)
+        return {
+            "deleted_count": len(deleted),
+            "failed": [{"path": str(path), "error": error} for path, error in failed],
+            "trash_count": remaining,
+        }
+
+    def _cleanup_orphaned_meta(
+        self,
+        original_relatives: list[str],
+        *,
+        trash_originals: set[str] | None = None,
+    ) -> int:
+        if not original_relatives:
+            return 0
+        target_keys = {Path(rel).as_posix().casefold() for rel in original_relatives if rel}
+        if not target_keys:
+            return 0
+        run_ids: set[str] = set()
+        root = self.output_root.expanduser().resolve()
+        try:
+            repository = SQLiteRepository(self.database)
+            try:
+                rows = repository.connection.execute(
+                    "SELECT generation_run_id, payload_json FROM generation_artifacts"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        payload = json.loads(row["payload_json"])
+                        local_path = payload.get("local_path")
+                        if not isinstance(local_path, str) or not local_path:
+                            continue
+                        rel = Path(local_path).expanduser().resolve().relative_to(root).as_posix().casefold()
+                        if rel in target_keys and row["generation_run_id"]:
+                            run_ids.add(str(row["generation_run_id"]))
+                    except (OSError, ValueError, TypeError):
+                        continue
+            finally:
+                repository.close()
+        except Exception:
+            pass
+        if not run_ids:
+            return 0
+        return cleanup_orphaned_meta_files(self.output_root, run_ids, trash_originals=trash_originals)
 
     def reveal(self, relative_path: str) -> bool:
         """Open the local file manager only for a validated gallery asset."""

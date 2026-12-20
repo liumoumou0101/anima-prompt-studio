@@ -150,6 +150,7 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
     return [...map.entries()].map(([key, items]) => ({key, items, label: dateLabel(items[0].created_at)}));
   }, [visible, sort]);
   const visibleTrash = useMemo(() => (trash?.items || []).filter((asset) => !query.trim() || `${asset.name} ${asset.original_path}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())), [query, trash]);
+  const visibleTrashPage = useMemo(() => visibleTrash.slice(0, renderLimit), [visibleTrash, renderLimit]);
   const selectedAssets = useMemo(() => filtered.filter((asset) => selected.has(asset.path)), [filtered, selected]);
   const selectedTrash = useMemo(() => visibleTrash.filter((asset) => selected.has(asset.path)), [selected, visibleTrash]);
 
@@ -189,13 +190,15 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
   useEffect(() => { setRenderLimit(80); }, [batch, model, project, query, sort, view]);
   useEffect(() => {
     const target = loadMoreRef.current;
-    if (!target || active || activeTrash || compareOpen || preview || visible.length >= filtered.length || !("IntersectionObserver" in window)) return;
+    const totalCount = view === "trash" ? visibleTrash.length : filtered.length;
+    const shownCount = view === "trash" ? visibleTrashPage.length : visible.length;
+    if (!target || active || activeTrash || compareOpen || preview || shownCount >= totalCount || !("IntersectionObserver" in window)) return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setRenderLimit((value) => Math.min(value + 80, filtered.length));
+      if (entries.some((entry) => entry.isIntersecting)) setRenderLimit((value) => Math.min(value + 80, totalCount));
     }, {rootMargin: "500px"});
     observer.observe(target);
     return () => observer.disconnect();
-  }, [filtered.length, visible.length, active, activeTrash, compareOpen, preview]);
+  }, [view, filtered.length, visible.length, visibleTrash.length, visibleTrashPage.length, active, activeTrash, compareOpen, preview]);
 
   function toggle(path: string, event: MouseEvent) { selection.toggle(path, event); }
   function selectGroup(items: Array<{path: string}>) { if (busy) return; selection.setSelecting(true); setSelected((current) => new Set([...current, ...items.map((item) => item.path)])); }
@@ -270,9 +273,38 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
     setError(null);
     try {
       const paths = items.map((item) => item.path);
-      const result = await apiRequest<{deleted: string[]}>("/api/v3/gallery/trash/delete", {method: "POST", body: JSON.stringify({paths})});
+      const result = await apiRequest<{deleted: string[]; failed?: Array<{path: string; error: string}>}>("/api/v3/gallery/trash/delete", {method: "POST", body: JSON.stringify({paths})});
+      const failed = result.failed || [];
+      if (!result.deleted.length && paths.length > 0) {
+        throw new ApiClientError(failed[0]?.error || "图片未能永久删除，请刷新回收站后重试。", "gallery_trash_delete_failed");
+      }
       setTrash((current) => current ? {...current, items: current.items.filter((item) => !result.deleted.includes(item.path)), trash_count: Math.max(0, current.trash_count - result.deleted.length)} : current);
-      preserveFailures(paths, result.deleted); setActiveTrash(current => current && result.deleted.includes(current.path) ? null : current); setNotice(`已永久删除 ${result.deleted.length} 张图片${paths.length > result.deleted.length ? `，${paths.length - result.deleted.length} 张未完成，已保留选择。` : ""}`);
+      updateData((current) => ({...current, trash_count: Math.max(0, current.trash_count - result.deleted.length)}));
+      preserveFailures(paths, result.deleted); setActiveTrash(current => current && result.deleted.includes(current.path) ? null : current);
+      setNotice(`已永久删除 ${result.deleted.length} 张图片${paths.length > result.deleted.length ? `，${paths.length - result.deleted.length} 张未完成，已保留选择。` : ""}`);
+      if (failed.length) setError(new ApiClientError(failed.map(item => item.error).join("；"), "gallery_trash_delete_partial"));
+    } catch (caught) { setError(caught as ApiClientError); } finally { setBusy(false); setActivity(""); }
+  }
+  async function emptyTrash() {
+    const total = trash?.trash_count ?? visibleTrash.length;
+    if (!total || !window.confirm(`确定一键清空画廊回收站吗？\n\n回收站内全部 ${total} 张图片将直接从磁盘永久删除，无法恢复。`)) return;
+    setBusy(true); setActivity(`正在清空回收站（共 ${total} 张）…`); setError(null);
+    try {
+      const result = await apiRequest<{deleted_count: number; trash_count: number; failed?: Array<{path: string; error: string}>}>("/api/v3/gallery/trash/empty", {method: "POST", body: "{}"});
+      const failed = result.failed || [];
+      setSelected(new Set());
+      selection.setSelecting(false);
+      setActiveTrash(null);
+      updateData((current) => ({...current, trash_count: result.trash_count}));
+      if (result.trash_count === 0) {
+        setTrash({items: [], trash_count: 0});
+      } else {
+        await loadTrash();
+      }
+      setNotice(failed.length
+        ? `已清空 ${result.deleted_count} 张图片，另有 ${failed.length} 张未能删除。`
+        : `已清空回收站，共永久删除 ${result.deleted_count} 张图片。`);
+      if (failed.length) setError(new ApiClientError(failed.map(item => item.error).join("；"), "gallery_trash_empty_partial"));
     } catch (caught) { setError(caught as ApiClientError); } finally { setBusy(false); setActivity(""); }
   }
   async function deleteAssetsForever(items: GalleryAsset[]) {
@@ -380,15 +412,28 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
       {notice && <div role="status" aria-live="polite"><Check size={15} />{notice}</div>}
     </div>}
     <div className="gallery-browse-status">
-      <span>{view === "trash" ? `回收站 ${visibleTrash.length} 张` : `已显示 ${visible.length} / ${filtered.length} 张`}{filtered.length >= 1000 && view !== "trash" && " · 仅显示最近 1000 张"}</span>
+      <span>
+        {view === "trash"
+          ? `回收站已显示 ${visibleTrashPage.length} / ${visibleTrash.length} 张${trash && trash.trash_count > visibleTrash.length ? `（共 ${trash.trash_count} 张）` : ""}`
+          : `已显示 ${visible.length} / ${filtered.length} 张`}
+        {filtered.length >= 1000 && view !== "trash" && " · 仅显示最近 1000 张"}
+      </span>
       {selection.selecting && <button type="button" disabled={busy || !(view === "trash" ? visibleTrash.length : filtered.length)} onClick={selection.all}>全选当前结果</button>}
+      {view === "trash" && (trash?.trash_count ?? visibleTrash.length) > 0 && (
+        <button type="button" className="is-danger" disabled={busy} onClick={() => void emptyTrash()}>
+          <Trash size={15} />清空回收站
+        </button>
+      )}
       <details className="gallery-selection-tips"><summary><Question size={16} />操作提示</summary><p>单击查看详情，点击图片右上角放大。多选时可用 Shift 连选、Ctrl / ⌘ 追加或拖动框选；Esc 取消本次框选。全选包含当前筛选结果中尚未展示的图片。</p></details>
     </div>
     <div ref={selection.gridRef} className={`gallery-selection-surface${selection.selecting ? " is-selecting" : ""}`} aria-label="图片选择区域" tabIndex={0}
       onPointerDown={selection.pointerDown} onDragStart={event => event.preventDefault()}
       onClickCapture={event => {if (selection.suppressClick.current) {event.preventDefault(); event.stopPropagation();}}}
       onKeyDown={event => {if (event.target !== event.currentTarget || busy) return; if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {event.preventDefault(); selection.all();} if (event.key === "Escape") selection.clear();}}>
-    {view === "trash" ? <TrashGrid items={visibleTrash} selected={selected} onOpen={(item, event) => {if (selection.isSelectionClick(event)) selection.toggle(item.path, event); else {detailTrigger.current = event.currentTarget as HTMLElement; setActiveTrash(item);}}} onToggle={toggle} /> : <div className="legacy-gallery-body">{groups.length ? groups.map((group) => <Group key={group.key} group={group} selected={selected} active={active} thumbSize={thumbSize} onOpen={selectImage} onPreview={item => !selection.selecting && openPreview(item)} onToggle={toggle} onSelectGroup={selectGroup} />) : <EmptyState title="没有匹配的图片" detail="清除搜索或筛选条件后再试一次。" />}{visible.length < filtered.length && <button ref={loadMoreRef} type="button" className="legacy-load-more" onClick={() => setRenderLimit((value) => Math.min(value + 80, filtered.length))}>继续加载（剩余 {filtered.length - visible.length} 张）</button>}{sort !== "name" && groups.length > 1 && <aside className="legacy-date-rail" aria-label="日期导航">{groups.map((group) => <a key={group.key} href={`#date-${group.key}`}>{group.key === "unknown" ? "未知" : group.key.slice(5).replace("-", "/")}</a>)}</aside>}</div>}
+    {view === "trash" ? <>
+      <TrashGrid items={visibleTrashPage} selected={selected} onOpen={(item, event) => {if (selection.isSelectionClick(event)) selection.toggle(item.path, event); else {detailTrigger.current = event.currentTarget as HTMLElement; setActiveTrash(item);}}} onToggle={toggle} />
+      {visibleTrashPage.length < visibleTrash.length && <button ref={loadMoreRef} type="button" className="legacy-load-more" onClick={() => setRenderLimit((value) => Math.min(value + 80, visibleTrash.length))}>继续加载（剩余 {visibleTrash.length - visibleTrashPage.length} 张）</button>}
+    </> : <div className="legacy-gallery-body">{groups.length ? groups.map((group) => <Group key={group.key} group={group} selected={selected} active={active} thumbSize={thumbSize} onOpen={selectImage} onPreview={item => !selection.selecting && openPreview(item)} onToggle={toggle} onSelectGroup={selectGroup} />) : <EmptyState title="没有匹配的图片" detail="清除搜索或筛选条件后再试一次。" />}{visible.length < filtered.length && <button ref={loadMoreRef} type="button" className="legacy-load-more" onClick={() => setRenderLimit((value) => Math.min(value + 80, filtered.length))}>继续加载（剩余 {filtered.length - visible.length} 张）</button>}{sort !== "name" && groups.length > 1 && <aside className="legacy-date-rail" aria-label="日期导航">{groups.map((group) => <a key={group.key} href={`#date-${group.key}`}>{group.key === "unknown" ? "未知" : group.key.slice(5).replace("-", "/")}</a>)}</aside>}</div>}
     </div>
     {selection.box && createPortal(<div className="gallery-selection-box" aria-hidden="true" style={selection.box} />, document.body)}
     {(view === "trash" ? selectedTrash : selectedAssets).length > 0 && <Selection selectedCount={(view === "trash" ? selectedTrash : selectedAssets).length} isTrash={view === "trash"} processing={data.processing} busy={busy} canCompare={selectedAssets.length >= 2 && selectedAssets.length <= 4} onClear={() => {selection.clear(); selection.setSelecting(false);}} onKeep={() => void changeState(selectedAssets, "kept")} onReject={() => void changeState(selectedAssets, "rejected")} onTrash={() => void move(selectedAssets)} onRestore={() => void restore(selectedTrash)} onDelete={() => void deleteForever(selectedTrash)} onDeleteDirect={() => void deleteAssetsForever(selectedAssets)} onRegen={() => { setRegenCount(1); setProcessSelection({items: selectedAssets, operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog(selectedAssets)} onCompare={() => setCompareOpen(true)} />}
@@ -484,7 +529,7 @@ function Photo({asset, width, height, selected, active, onOpen, onPreview, onTog
   </article>;
 }
 
-function TrashGrid({items, selected, onOpen, onToggle}: {items: GalleryTrashAsset[]; selected: Set<string>; onOpen: (item: GalleryTrashAsset, event: MouseEvent) => void; onToggle: (path: string, event: MouseEvent) => void}) { return !items.length ? <EmptyState title="画廊回收站是空的" detail="移入回收站的图片会出现在这里。" /> : <div className="legacy-trash-grid">{items.map((item) => <article key={item.path} data-selection-path={item.path} className={`legacy-photo-card${selected.has(item.path) ? " is-selected" : ""}`}><button type="button" className="legacy-photo-open" onClick={event => onOpen(item, event)} aria-label={`查看 ${item.name}`}><img src={item.thumbnail_url} alt={item.name} /></button><button type="button" className="legacy-selection-toggle" onClick={event => onToggle(item.path, event)} aria-pressed={selected.has(item.path)} aria-label={`${selected.has(item.path) ? "取消选择" : "选择"} ${item.name}`}>{selected.has(item.path) && <Check size={16} />}</button><span className="legacy-photo-name">{item.name}</span></article>)}</div>; }
+function TrashGrid({items, selected, onOpen, onToggle}: {items: GalleryTrashAsset[]; selected: Set<string>; onOpen: (item: GalleryTrashAsset, event: MouseEvent) => void; onToggle: (path: string, event: MouseEvent) => void}) { return !items.length ? <EmptyState title="画廊回收站是空的" detail="移入回收站的图片会出现在这里。" /> : <div className="legacy-trash-grid">{items.map((item) => <article key={item.path} data-selection-path={item.path} className={`legacy-photo-card${selected.has(item.path) ? " is-selected" : ""}`}><button type="button" className="legacy-photo-open" onClick={event => onOpen(item, event)} aria-label={`查看 ${item.name}`}><img src={item.thumbnail_url} alt={item.name} loading="lazy" decoding="async" /></button><button type="button" className="legacy-selection-toggle" onClick={event => onToggle(item.path, event)} aria-pressed={selected.has(item.path)} aria-label={`${selected.has(item.path) ? "取消选择" : "选择"} ${item.name}`}>{selected.has(item.path) && <Check size={16} />}</button><span className="legacy-photo-name">{item.name}</span></article>)}</div>; }
 function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, onNext, processing, onClose, onPreview, onCopy, onReveal, onState, onRegen, onUpscale, onExtractLoraPreset, onTrash, onDelete}: {
   asset: GalleryAsset; busy: boolean; docked: boolean; returnFocus: {current: HTMLElement | null}; position: number; total: number; onPrevious: () => void; onNext: () => void;
   processing?: GalleryResponse["processing"]; onClose: () => void; onPreview: () => void; onCopy: (text: string, label: string) => Promise<void>; onReveal: (item: GalleryAsset) => Promise<void>; onState: (state: "" | "kept" | "rejected") => void; onRegen: () => void; onUpscale: () => void; onExtractLoraPreset: () => void; onTrash: () => void; onDelete: () => void;

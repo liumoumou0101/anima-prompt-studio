@@ -26,7 +26,16 @@ from ...core.requirements import WorkbenchError
 class CompletionError(RuntimeError):
     def __init__(self, message: str, *, reason: str = "invalid_response", upstream_status: int | None = None):
         super().__init__(message)
-        self.reason = reason if reason in {"thinking_disable_unsupported", "upstream_http_error", "transport_error", "invalid_response", "response_too_large", "incomplete_response", "empty_response"} else "invalid_response"
+        self.reason = reason if reason in {
+            "thinking_disable_unsupported",
+            "upstream_http_error",
+            "transport_error",
+            "invalid_response",
+            "response_too_large",
+            "incomplete_response",
+            "content_filtered",
+            "empty_response",
+        } else "invalid_response"
         self.upstream_status = upstream_status if type(upstream_status) is int and 100 <= upstream_status <= 599 else None
 
     @property
@@ -180,8 +189,13 @@ async def complete(config, service, *, messages, images=None, disable_thinking=T
                 choice = choices[0] if choices else {}
                 fragment = choice.get("delta", choice.get("message", {})).get("content", "")
                 finish_reason = choice.get("finish_reason")
-                if finish_reason is not None and finish_reason != "stop":
-                    if allow_length_truncation and finish_reason == "length":
+                if finish_reason and finish_reason != "stop":
+                    if str(finish_reason).lower() in {"content_filter", "sensitive", "safety", "refusal"}:
+                        raise CompletionError(
+                            "上游文字模型触发内容安全审核（content_filter）并拒绝输出，请调整提示词措辞或切换其他文字模型。",
+                            reason="content_filtered",
+                        )
+                    if allow_length_truncation and str(finish_reason).lower() in {"length", "max_tokens"}:
                         truncated_by_length = True
                         chat_finished = True
                     else:

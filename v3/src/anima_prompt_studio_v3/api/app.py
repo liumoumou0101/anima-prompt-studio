@@ -2105,6 +2105,13 @@ def create_api_runtime(
             raise ApiError(503, "gallery_not_configured", "画廊尚未连接 V2 图片目录。")
         return service.delete_from_trash(payload.paths)
 
+    @app.post(f"{API_PREFIX}/gallery/trash/empty", dependencies=[Depends(require_session)])
+    def empty_gallery_trash() -> dict[str, object]:
+        service = app.state.gallery_service
+        if service is None:
+            raise ApiError(503, "gallery_not_configured", "画廊尚未连接 V2 图片目录。")
+        return service.empty_trash()
+
     @app.post(f"{API_PREFIX}/gallery/assets/reveal", dependencies=[Depends(require_session)])
     def reveal_gallery_asset(payload: GalleryPathsRequest) -> dict[str, object]:
         service = app.state.gallery_service
@@ -2179,6 +2186,8 @@ def create_api_runtime(
                 message = "LLM 网络连接失败，请检查网络或代理设置；草稿未修改。"
             elif exc.reason == "empty_response":
                 message = "LLM 返回内容为空，请重试或切换模型；草稿未修改。"
+            elif exc.reason == "content_filtered":
+                message = "上游文字模型触发内容安全审核（content_filter）并拒绝输出，请调整措辞或更换文字模型；草稿未修改。"
             elif exc.reason == "incomplete_response":
                 message = "LLM 返回被截断或未完成，请重试或切换模型；草稿未修改。"
             else:

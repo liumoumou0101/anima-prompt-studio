@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Condition, Lock, Thread
+import time
 from typing import Protocol
 
 from anima_prompt_studio.domain.execution_models import (
@@ -122,7 +123,7 @@ class _QueuedGeneration:
 
 
 class GenerationQueueService:
-    """Single-worker, UI-independent queue around the V3 execution coordinator."""
+    """UI-independent generation queue with configurable lookahead pipelining around the V3 execution coordinator."""
 
     def __init__(
         self,
@@ -133,6 +134,7 @@ class GenerationQueueService:
         on_artifact_saved: Callable[[GenerationArtifact], None] | None = None,
         on_job_saved: Callable[[PromptJob], None] | None = None,
         max_pending: int = 20,
+        max_in_flight: int = 1,
         existing_runs: list[GenerationRun] | None = None,
         existing_artifacts: dict[str, list[GenerationArtifact]] | None = None,
         target_lister: GenerationTargetLister | None = None,
@@ -144,6 +146,8 @@ class GenerationQueueService:
     ) -> None:
         if max_pending < 1:
             raise ValueError("max_pending 必须至少为 1。")
+        if max_in_flight < 1:
+            raise ValueError("max_in_flight 必须至少为 1。")
         self._target_resolver = target_resolver
         self._target_lister = target_lister
         self._passphrase_vault = passphrase_vault
@@ -158,6 +162,7 @@ class GenerationQueueService:
         self._on_artifact_saved = on_artifact_saved
         self._on_job_saved = on_job_saved
         self._max_pending = max_pending
+        self._max_in_flight = max_in_flight
         self._condition = Condition()
         self._pending: deque[_QueuedGeneration] = deque()
         self._runs = {run.id: run.model_copy(deep=True) for run in (existing_runs or [])}
@@ -173,14 +178,33 @@ class GenerationQueueService:
             key = local_queue.get("idempotency_key") if isinstance(local_queue, dict) else None
             if isinstance(key, str) and key:
                 self._idempotency[key] = run.id
-        self._active_run_id: str | None = None
-        self._active_coordinator: RemoteExecutionCoordinator | None = None
+        self._active_runs: dict[str, RemoteExecutionCoordinator | None] = {}
+        self._active_remotes: dict[str, str] = {}
+        self._submit_locks: dict[str, Lock] = {}
         self._scheduled_run_ids: set[str] = set()
         self._profile_delete_versions: dict[str, int] = {}
         self._deleted_profile_ids: set[str] = set()
         self._stopping = False
-        self._worker = Thread(target=self._work_loop, name="anima-v3-generation-queue", daemon=True)
-        self._worker.start()
+        self._workers: list[Thread] = []
+        for idx in range(self._max_in_flight):
+            worker = Thread(
+                target=self._work_loop,
+                name=f"anima-v3-generation-queue-{idx + 1}",
+                daemon=True,
+            )
+            worker.start()
+            self._workers.append(worker)
+
+    def _capacity_locked(self) -> int:
+        free_slots = max(0, self._max_in_flight - len(self._active_runs))
+        return self._max_pending + free_slots
+
+    def _submit_lock_locked(self, remote_profile_id: str) -> Lock:
+        lock = self._submit_locks.get(remote_profile_id)
+        if lock is None:
+            lock = Lock()
+            self._submit_locks[remote_profile_id] = lock
+        return lock
 
     @staticmethod
     def _default_coordinator(
@@ -211,7 +235,7 @@ class GenerationQueueService:
                 return self._runs[existing_id].model_copy(deep=True)
             if self._stopping:
                 raise GenerationQueueError("生成队列正在停止。")
-            capacity = self._max_pending if self._active_run_id is not None else self._max_pending + 1
+            capacity = self._capacity_locked()
             if len(self._pending) + len(self._reserved) >= capacity:
                 raise GenerationQueueFullError(f"文生图等待队列已达到 {self._max_pending} 项。")
             profile_delete_version = self._profile_delete_versions.get(remote_profile_id, 0)
@@ -254,7 +278,7 @@ class GenerationQueueService:
                 raise GenerationQueueError("生成队列正在停止。")
             if self._profile_delete_versions.get(remote_profile_id, 0) != profile_delete_version:
                 raise GenerationQueueError("云主机配置已删除，请重新选择连接。")
-            capacity = self._max_pending if self._active_run_id is not None else self._max_pending + 1
+            capacity = self._capacity_locked()
             if len(self._pending) + len(self._reserved) >= capacity:
                 raise GenerationQueueFullError(f"文生图等待队列已达到 {self._max_pending} 项。")
             self._runs[run.id] = run
@@ -313,7 +337,7 @@ class GenerationQueueService:
                 raise GenerationQueueError("生成队列正在停止。")
             if remote_profile_id is not None and remote_profile_id in self._deleted_profile_ids:
                 raise GenerationQueueError("云主机配置已删除，请重新选择连接。")
-            capacity = self._max_pending if self._active_run_id else self._max_pending + 1
+            capacity = self._capacity_locked()
             if len(self._pending) + len(self._reserved) >= capacity:
                 raise GenerationQueueFullError("生成队列已满，未接受新任务。")
             entry = builder()  # Short workspace transaction; no network IO.
@@ -427,13 +451,13 @@ class GenerationQueueService:
             run = self._runs.get(run_id)
             if run is None:
                 raise GenerationRunNotFoundError(run_id)
-            if run_id in self._scheduled_run_ids or self._active_run_id == run_id:
+            if run_id in self._scheduled_run_ids or run_id in self._active_runs:
                 raise GenerationRunActionError("任务已在本地执行或恢复队列中。")
             if not run.remote_prompt_id:
                 raise GenerationRunActionError("任务尚未提交到 ComfyUI，无法恢复。")
             if run.state in {GenerationRunState.COMPLETED, GenerationRunState.CANCELED}:
                 raise GenerationRunActionError("已完成或已取消的任务无需恢复。")
-            capacity = self._max_pending if self._active_run_id is not None else self._max_pending + 1
+            capacity = self._capacity_locked()
             if len(self._pending) + len(self._reserved) >= capacity:
                 raise GenerationQueueFullError(f"文生图等待队列已达到 {self._max_pending} 项。")
             remote_profile_id = run.remote_profile_id
@@ -453,13 +477,13 @@ class GenerationQueueService:
             output_root=Path(target.output_root).expanduser().resolve(),
         )
         with self._condition:
-            if run_id in self._scheduled_run_ids or self._active_run_id == run_id:
+            if run_id in self._scheduled_run_ids or run_id in self._active_runs:
                 raise GenerationRunActionError("任务已在本地执行或恢复队列中。")
             if self._stopping:
                 raise GenerationQueueError("生成队列正在停止。")
             if self._profile_delete_versions.get(remote_profile_id, 0) != profile_delete_version:
                 raise GenerationQueueError("云主机配置已删除，请重新选择连接。")
-            capacity = self._max_pending if self._active_run_id is not None else self._max_pending + 1
+            capacity = self._capacity_locked()
             if len(self._pending) + len(self._reserved) >= capacity:
                 raise GenerationQueueFullError(f"文生图等待队列已达到 {self._max_pending} 项。")
             run = self._runs[run_id]
@@ -491,7 +515,14 @@ class GenerationQueueService:
             if run_id in self._reserved:
                 return ["cancel_queued"]
             if run_id in self._scheduled_run_ids:
-                if run.state == GenerationRunState.DRAFT and self._active_run_id != run_id:
+                if run.state == GenerationRunState.DRAFT and run_id not in self._active_runs:
+                    return ["cancel_queued"]
+                if (
+                    self._max_in_flight > 1
+                    and run.state == GenerationRunState.QUEUED
+                    and run_id in self._active_runs
+                    and sum(1 for rid in self._active_remotes.values() if rid == run.remote_profile_id) > 1
+                ):
                     return ["cancel_queued"]
                 return []
             if run.remote_prompt_id and run.state not in {
@@ -506,7 +537,18 @@ class GenerationQueueService:
             run = self._runs.get(run_id)
             if run is None:
                 raise GenerationRunNotFoundError(run_id)
-            if self._active_run_id == run_id or run.state != GenerationRunState.DRAFT:
+            if run_id in self._active_runs:
+                coordinator = self._active_runs.get(run_id)
+                is_prefetched = (
+                    self._max_in_flight > 1
+                    and run.state == GenerationRunState.QUEUED
+                    and sum(1 for rid in self._active_remotes.values() if rid == run.remote_profile_id) > 1
+                )
+                if is_prefetched and coordinator is not None:
+                    coordinator.cancel()
+                    return run.model_copy(deep=True)
+                raise GenerationRunActionError("只能取消尚未开始的排队任务。")
+            if run.state != GenerationRunState.DRAFT:
                 raise GenerationRunActionError("只能取消尚未开始的排队任务。")
             if run_id in self._reserved:
                 if self.on_durable_cancel:
@@ -538,24 +580,45 @@ class GenerationQueueService:
                 else:
                     run.update_state(GenerationRunState.CANCELED, "本地服务已停止", 0.0)
                 self._save_run(run)
-            if cancel_active and self._active_coordinator is not None:
-                self._active_coordinator.cancel()
+            if cancel_active:
+                for coordinator in self._active_runs.values():
+                    if coordinator is not None:
+                        coordinator.cancel()
             self._condition.notify_all()
         if self._passphrase_vault is not None:
             self._passphrase_vault.clear()
-        self._worker.join(timeout=max(0.0, timeout))
-        if self._worker.is_alive():
-            raise RuntimeError("生成队列未能在超时前安全停止。")
+        deadline = time.monotonic() + max(0.0, timeout)
+        for worker in self._workers:
+            remaining = max(0.0, deadline - time.monotonic())
+            worker.join(timeout=remaining)
+            if worker.is_alive():
+                raise RuntimeError("生成队列未能在超时前安全停止。")
+
+    def _pop_next_runnable_locked(self) -> _QueuedGeneration | None:
+        for item in self._pending:
+            remote_id = item.target.remote_profile.id
+            active_for_remote = sum(1 for rid in self._active_remotes.values() if rid == remote_id)
+            if active_for_remote < self._max_in_flight:
+                self._pending.remove(item)
+                return item
+        return None
 
     def _work_loop(self) -> None:
         while True:
             with self._condition:
-                while not self._pending and not self._stopping:
+                request: _QueuedGeneration | None = None
+                while not self._stopping:
+                    request = self._pop_next_runnable_locked()
+                    if request is not None:
+                        break
                     self._condition.wait()
-                if self._stopping and not self._pending:
-                    return
-                request = self._pending.popleft()
-                self._active_run_id = request.run_id
+                if request is None:
+                    if self._stopping:
+                        return
+                    continue
+                self._active_runs[request.run_id] = None
+                self._active_remotes[request.run_id] = request.target.remote_profile.id
+                submit_lock = self._submit_lock_locked(request.target.remote_profile.id) if self._max_in_flight > 1 else None
                 run = self._runs[request.run_id].model_copy(deep=True)
             try:
                 target = request.target
@@ -570,8 +633,10 @@ class GenerationQueueService:
                             or digest(target.workflow_profile.model_dump(mode="json")) != digest(frozen["workflow"])):
                         raise ValueError("已接受任务的目标或资源发生变化，请重新确认。")
                 coordinator = self._coordinator_factory(target.output_root, self._record_update)
+                if submit_lock is not None and hasattr(coordinator, "set_submit_gate"):
+                    coordinator.set_submit_gate(submit_lock)
                 with self._condition:
-                    self._active_coordinator = coordinator
+                    self._active_runs[request.run_id] = coordinator
                 if request.prepared is not None and run.request_json.get("submission_id"):
                     # Durable marker precedes any remote operation. A crash after
                     # this point is uncertainty, never permission to sample again.
@@ -607,8 +672,8 @@ class GenerationQueueService:
                 self._record_update(run)
             finally:
                 with self._condition:
-                    self._active_run_id = None
-                    self._active_coordinator = None
+                    self._active_runs.pop(request.run_id, None)
+                    self._active_remotes.pop(request.run_id, None)
                     self._scheduled_run_ids.discard(request.run_id)
                     self._condition.notify_all()
 
@@ -665,6 +730,7 @@ def build_generation_queue(
     credential_store: CredentialStore | None = None,
     coordinator_factory: CoordinatorFactory | None = None,
     max_pending: int = 20,
+    max_in_flight: int = 2,
 ) -> GenerationQueueService:
     """Build the V3 queue from schema-compatible profiles and secure credentials."""
 
@@ -815,6 +881,7 @@ def build_generation_queue(
         ),
         coordinator_factory=coordinator_factory or production_coordinator,
         max_pending=max_pending,
+        max_in_flight=max_in_flight,
         existing_runs=existing_runs,
         existing_artifacts=existing_artifacts,
         target_lister=target_lister,

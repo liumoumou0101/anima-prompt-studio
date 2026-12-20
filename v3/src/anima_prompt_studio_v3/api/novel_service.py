@@ -32,6 +32,8 @@ def _safe_llm_error(exc: Exception) -> str:
     reason = getattr(exc, "reason", None)
     if isinstance(exc, TimeoutError):
         return "LLM 请求超时，请稍后重试该分块。"
+    if reason == "content_filtered":
+        return "上游文字模型触发内容安全审核（content_filter）并拒绝输出，请更换文字模型后重试该分块。"
     if reason == "thinking_disable_unsupported":
         return "当前模型不支持关闭深度思考，请开启思考或更换模型。"
     if status == 401:
