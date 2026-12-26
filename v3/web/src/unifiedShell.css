@@ -273,8 +273,8 @@
   backdrop-filter: blur(2px);
 }
 .quick-reconnect-modal {
-  width: min(560px, 100%);
-  max-height: min(90dvh, 680px);
+  width: min(640px, 92vw);
+  max-height: min(90dvh, 860px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-bright);

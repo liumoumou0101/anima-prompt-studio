@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from contextlib import contextmanager
+import io
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import sqlite3
 import struct
 import sys
 from threading import Lock, RLock
+from urllib.parse import quote
 
 from ..core.lora_resolution import ResourceUnavailable
 
@@ -22,7 +24,18 @@ DTYPE_BYTES = {'BOOL': 1, 'I8': 1, 'U8': 1, 'I16': 2, 'U16': 2, 'I32': 4, 'U32':
                'I64': 8, 'U64': 8, 'F16': 2, 'BF16': 2, 'F32': 4, 'F64': 8,
                'F8_E4M3': 1, 'F8_E5M2': 1, 'F8_E8M0': 1}
 _LOCK = RLock()
-EDITABLE = {'name', 'family', 'model_profiles', 'trigger_words', 'weight', 'clip_weight'}
+CATEGORIES = {'style', 'detail', 'slider', 'effect', 'background', 'pose_r18', 'character', 'other'}
+TURBO_COMPAT_VALUES = {'', 'good', 'caution', 'avoid'}
+MIN_WEIGHT = -6.0
+MAX_WEIGHT = 6.0
+MAX_COVER_BYTES = 15 * 1024 * 1024
+EDITABLE = {
+    'name', 'family', 'category', 'subcategory', 'conflict_group', 'cover_image',
+    'turbo_compat', 'recommended_models',
+    'summary', 'weight_hint', 'notes', 'tags', 'favorite',
+    'model_profiles', 'trigger_words', 'weight', 'clip_weight',
+}
+BATCH_EDITABLE = {'family', 'category', 'subcategory', 'conflict_group', 'turbo_compat', 'recommended_models', 'favorite'}
 
 
 def default_lora_root():
@@ -52,6 +65,61 @@ def _infer_family_from_path(relative_path: str) -> str:
     if top in {'sdxl', 'illustrious'} or 'sdxl' in top or 'illustrious' in top:
         return 'sdxl'
     return 'unknown'
+
+
+def _infer_category_from_path(relative_path: str) -> str:
+    parts = [part.casefold() for part in Path(relative_path).parts[:-1]]
+    for part in parts:
+        if any(token in part for token in ('r18', 'nsfw', 'pose', '姿势')):
+            return 'pose_r18'
+        if any(token in part for token in ('style', '画风')):
+            return 'style'
+        if any(token in part for token in ('detail', 'repair', '细节', '修复')):
+            return 'detail'
+        if any(token in part for token in ('slider', 'camera', 'angle', '滑块', '视角', '构图')):
+            return 'slider'
+        if any(token in part for token in ('effect', 'light', 'concept', '特效', '光影', '概念')):
+            return 'effect'
+        if any(token in part for token in ('background', 'scene', 'scenery', '背景', '场景')):
+            return 'background'
+        if any(token in part for token in ('character', 'char', '角色')):
+            return 'character'
+    return 'other'
+
+
+def _cover_thumbnail_url(sha256: str, cover_image: str) -> str:
+    cover = (cover_image or '').strip()
+    if not cover:
+        return ''
+    if cover.startswith('upload:'):
+        token = cover[7:].strip()
+        if not token or '/' in token or '\\' in token or '..' in token:
+            return ''
+        return f'/api/v3/loras/{sha256}/cover?v={quote(token, safe="")}'
+    gallery_path = cover[8:].strip() if cover.startswith('gallery:') else cover
+    if not gallery_path:
+        return ''
+    return f'/api/v3/gallery/assets/thumbnail?path={quote(gallery_path, safe="/")}&size=640'
+
+
+def _normalize_record(record: dict) -> dict:
+    item = dict(record)
+    category = item.get('category')
+    item['category'] = category if category in CATEGORIES else 'other'
+    item['subcategory'] = str(item.get('subcategory') or '')
+    item['conflict_group'] = str(item.get('conflict_group') or '')
+    item['cover_image'] = str(item.get('cover_image') or '')
+    item['cover_thumbnail_url'] = _cover_thumbnail_url(str(item.get('sha256') or ''), item['cover_image'])
+    tc = str(item.get('turbo_compat') or '').strip().lower()
+    item['turbo_compat'] = tc if tc in TURBO_COMPAT_VALUES else ''
+    item['recommended_models'] = str(item.get('recommended_models') or '')
+    item['summary'] = str(item.get('summary') or '')
+    item['weight_hint'] = str(item.get('weight_hint') or '')
+    item['notes'] = str(item.get('notes') or '')
+    raw_tags = item.get('tags')
+    item['tags'] = [str(v) for v in raw_tags] if isinstance(raw_tags, list) else []
+    item['favorite'] = bool(item.get('favorite', False))
+    return item
 
 
 def file_digest(path):
@@ -151,15 +219,19 @@ class LoraLibrary:
         return path
 
     def list(self):
-        return {'root_path': str(self.root), 'items': sorted(self._records().values(), key=lambda i: (i['name'].casefold(), i['sha256'])),
-                'errors': []}
+        items = [_normalize_record(item) for item in self._records().values()]
+        return {
+            'root_path': str(self.root),
+            'items': sorted(items, key=lambda i: (not i['favorite'], i['name'].casefold(), i['sha256'])),
+            'errors': [],
+        }
 
     def get(self, sha256):
         remote_file_name(sha256)
         item = self._records().get(sha256)
         if item is None:
             raise KeyError(sha256)
-        return item
+        return _normalize_record(item)
 
     def scan(self):
         with self._scan_lock:
@@ -180,6 +252,9 @@ class LoraLibrary:
         assets, errors = {}, []
         for path in sorted(self.root.rglob('*.safetensors')):
             try:
+                relative_parts = path.relative_to(self.root).parts
+                if any(part.startswith('_') for part in relative_parts[:-1]):
+                    continue
                 relative = path.relative_to(self.root).as_posix()
                 self._safe_path(relative)
                 before = path.stat()
@@ -198,6 +273,7 @@ class LoraLibrary:
                     'mtime_ns': after.st_mtime_ns,
                     'suggested_name': path.stem,
                     'inferred_family': _infer_family_from_path(relative),
+                    'inferred_category': _infer_category_from_path(relative),
                 })
             except (OSError, ValueError, TypeError, struct.error) as exc:
                 errors.append({'path': str(path.relative_to(self.root)), 'error': str(exc)[:400]})
@@ -211,14 +287,38 @@ class LoraLibrary:
                     'sha256': sha,
                     'name': asset['suggested_name'],
                     'family': asset['inferred_family'],
+                    'category': asset['inferred_category'],
+                    'subcategory': '',
+                    'conflict_group': '',
+                    'cover_image': '',
+                    'turbo_compat': '',
+                    'recommended_models': '',
+                    'summary': '',
+                    'weight_hint': '',
+                    'notes': '',
+                    'tags': [],
+                    'favorite': False,
                     'model_profiles': [],
                     'trigger_words': [],
                     'weight': 1.0,
                     'clip_weight': None,
                 })
+                if (not record.get('category') or record.get('category') == 'other') and asset['inferred_category'] != 'other':
+                    record['category'] = asset['inferred_category']
+                record.setdefault('category', 'other')
+                record.setdefault('subcategory', '')
+                record.setdefault('conflict_group', '')
+                record.setdefault('cover_image', '')
+                record.setdefault('turbo_compat', '')
+                record.setdefault('recommended_models', '')
+                record.setdefault('summary', '')
+                record.setdefault('weight_hint', '')
+                record.setdefault('notes', '')
+                record.setdefault('tags', [])
+                record.setdefault('favorite', False)
                 record.update({
                     k: v for k, v in asset.items()
-                    if k not in {'suggested_name', 'inferred_family'}
+                    if k not in {'suggested_name', 'inferred_family', 'inferred_category'}
                 })
                 record.update(file_name=remote_file_name(sha), present=True, valid=True, error='')
         self._save(merge)
@@ -231,13 +331,39 @@ class LoraLibrary:
             raise ValueError('只允许编辑 LoRA 资料。')
         if payload.get('family', 'unknown') not in {'anima', 'moss', 'krea', 'sdxl', 'unknown'}:
             raise ValueError('模型系列无效。')
+        if 'category' in payload and payload['category'] not in CATEGORIES:
+            raise ValueError('LoRA 分类无效。')
+        if 'turbo_compat' in payload:
+            tc_val = str(payload['turbo_compat']).strip().lower()
+            if tc_val not in TURBO_COMPAT_VALUES:
+                raise ValueError('Turbo 兼容性标识无效。')
+            payload['turbo_compat'] = tc_val
+        if 'favorite' in payload and type(payload['favorite']) is not bool:
+            raise ValueError('收藏标记无效。')
         for field in ('weight', 'clip_weight'):
             value = payload.get(field)
-            if value is not None and (type(value) not in (int, float) or not -2 <= value <= 2):
-                raise ValueError('LoRA 权重须在 -2 至 2 之间。')
-        for field, limit in (('trigger_words', 32), ('model_profiles', 100)):
+            if value is not None and (type(value) not in (int, float) or not MIN_WEIGHT <= value <= MAX_WEIGHT):
+                raise ValueError('LoRA 权重须在 -6 至 6 之间。')
+        for field, max_len in (
+            ('subcategory', 60),
+            ('conflict_group', 60),
+            ('recommended_models', 120),
+            ('cover_image', 500),
+            ('summary', 240),
+            ('weight_hint', 200),
+            ('notes', 2000),
+        ):
+            if field in payload:
+                if not isinstance(payload[field], str) or len(payload[field].strip()) > max_len:
+                    raise ValueError('LoRA 说明字段长度超出限制。')
+                payload[field] = payload[field].strip()
+        if 'cover_image' in payload and payload['cover_image']:
+            cover = payload['cover_image']
+            if '..' in cover or '\\' in cover:
+                raise ValueError('封面路径无效。')
+        for field, limit, item_max in (('trigger_words', 32, 200), ('tags', 32, 80), ('model_profiles', 100, 200)):
             if field in payload and (not isinstance(payload[field], list) or len(payload[field]) > limit
-                    or any(not isinstance(v, str) or len(v) > 200 for v in payload[field])):
+                    or any(not isinstance(v, str) or len(v) > item_max for v in payload[field])):
                 raise ValueError('LoRA 资料格式无效。')
             if field in payload:
                 payload[field] = list(dict.fromkeys(value.strip() for value in payload[field] if value.strip()))
@@ -249,8 +375,94 @@ class LoraLibrary:
             if sha256 not in records:
                 raise KeyError(sha256)
             records[sha256].update(payload)
-            return dict(records[sha256])
+            return _normalize_record(records[sha256])
         return self._save(change)
+
+    def batch_update(self, sha256s: list[str], payload: dict):
+        if not sha256s or len(sha256s) > 300:
+            raise ValueError('批量更新每次需选择 1 至 300 项 LoRA。')
+        payload = dict(payload)
+        if not payload or set(payload) - BATCH_EDITABLE:
+            raise ValueError('批量更新仅支持修改系列、分类、子分组、互斥组或收藏状态。')
+        if 'family' in payload and payload['family'] not in {'anima', 'moss', 'krea', 'sdxl', 'unknown'}:
+            raise ValueError('模型系列无效。')
+        if 'category' in payload and payload['category'] not in CATEGORIES:
+            raise ValueError('LoRA 分类无效。')
+        if 'turbo_compat' in payload:
+            tc_val = str(payload['turbo_compat']).strip().lower()
+            if tc_val not in TURBO_COMPAT_VALUES:
+                raise ValueError('Turbo 兼容性标识无效。')
+            payload['turbo_compat'] = tc_val
+        if 'favorite' in payload and type(payload['favorite']) is not bool:
+            raise ValueError('收藏标记无效。')
+        for field, max_len in (('subcategory', 60), ('conflict_group', 60), ('recommended_models', 120)):
+            if field in payload:
+                if not isinstance(payload[field], str) or len(payload[field].strip()) > max_len:
+                    raise ValueError('字段长度超出限制。')
+                payload[field] = payload[field].strip()
+        unique_shas = list(dict.fromkeys(sha256s))
+        for sha in unique_shas:
+            remote_file_name(sha)
+
+        def mutate(records):
+            updated = []
+            for sha in unique_shas:
+                if sha in records:
+                    records[sha].update(payload)
+                    updated.append(_normalize_record(records[sha]))
+            return updated
+
+        items = self._save(mutate)
+        return {'updated': len(items), 'items': items}
+
+    @property
+    def covers_dir(self) -> Path:
+        return self.database.parent / 'lora_covers'
+
+    def save_cover_bytes(self, sha256: str, raw: bytes) -> dict:
+        remote_file_name(sha256)
+        self.get(sha256)
+        if not raw or len(raw) > MAX_COVER_BYTES:
+            raise ValueError('封面图片大小须在 1 字节至 15 MiB 之间。')
+        from PIL import Image, ImageOps
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode not in ('RGB', 'RGBA'):
+                    img = img.convert('RGB')
+                img.thumbnail((768, 768))
+                buf = io.BytesIO()
+                img.save(buf, format='WEBP', quality=84, method=4)
+                encoded = buf.getvalue()
+        except Exception as exc:
+            raise ValueError('无法解析上传的封面图片，请上传有效的 PNG/JPG/WebP 图片。') from exc
+
+        self.covers_dir.mkdir(parents=True, exist_ok=True)
+        digest8 = hashlib.sha256(encoded).hexdigest()[:10]
+        filename = f'{sha256}_{digest8}.webp'
+        target = self.covers_dir / filename
+        temp = self.covers_dir / f'.{filename}.part'
+        temp.write_bytes(encoded)
+        os.replace(temp, target)
+
+        for old in self.covers_dir.glob(f'{sha256}_*.webp'):
+            if old.name != filename:
+                old.unlink(missing_ok=True)
+
+        return self.update(sha256, {'cover_image': f'upload:{filename}'})
+
+    def cover_file_path(self, sha256: str) -> Path | None:
+        item = self.get(sha256)
+        cover = item.get('cover_image') or ''
+        if not cover.startswith('upload:'):
+            return None
+        filename = cover[7:].strip()
+        if not filename or '/' in filename or '\\' in filename or '..' in filename:
+            return None
+        path = (self.covers_dir / filename).resolve()
+        if not path.is_relative_to(self.covers_dir.resolve()) or not path.is_file():
+            return None
+        return path
 
     def delete(self, sha256):
         remote_file_name(sha256)

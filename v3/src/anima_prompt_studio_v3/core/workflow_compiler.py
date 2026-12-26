@@ -111,8 +111,13 @@ class V3WorkflowCompiler:
             requested_schema=job.integration_metadata.get("parameter_schema"))
         if "seed" in resolved_parameters["values"]:
             resolved_parameters["values"]["seed"] = str(seed)
+        active = [selection for selection in job.lora_selection if selection.enabled]
+        effective_positive = job.positive_prompt
+        injected_triggers: list[str] = []
+        if active and job.integration_metadata.get("auto_inject_lora_triggers") is True:
+            effective_positive, injected_triggers = self._inject_lora_triggers(job.positive_prompt, active)
         common_values: dict[str, Any] = {
-            "positive_prompt": job.positive_prompt,
+            "positive_prompt": effective_positive,
             "negative_prompt": job.negative_prompt,
             "checkpoint": checkpoint,
             "seed": seed,
@@ -149,6 +154,7 @@ class V3WorkflowCompiler:
             "workflow_kind": workflow_profile.workflow_kind,
             "runtime_assets": self._runtime_asset_snapshot(workflow),
             "workflow_parameters": resolved_parameters,
+            "injected_lora_triggers": injected_triggers,
         }
         if workflow_profile.workflow_kind == HIRES_FIX_WORKFLOW_KIND:
             refiner_seed = (seed + 1) % (2**63 - 1)
@@ -168,7 +174,6 @@ class V3WorkflowCompiler:
                 "refiner_sampler": self._sampler_snapshot(workflow, refiner_seed_binding),
             })
 
-        active = [selection for selection in job.lora_selection if selection.enabled]
         if len(active) > len(workflow_profile.lora_slots):
             raise WorkflowRenderError(
                 f"当前任务选择了 {len(active)} 个 LoRA，但工作流只有 "
@@ -211,6 +216,31 @@ class V3WorkflowCompiler:
             checkpoint_name=checkpoint,
             metadata=metadata,
         )
+
+    @staticmethod
+    def _inject_lora_triggers(positive_prompt: str, active_loras: list[Any]) -> tuple[str, list[str]]:
+        """Prepend deduplicated trigger words from enabled LoRAs when not already in prompt."""
+        lowered_prompt = positive_prompt.casefold()
+        seen: set[str] = set()
+        missing: list[str] = []
+        for selection in active_loras:
+            raw_triggers = getattr(selection, "trigger_words", None) or []
+            for word in raw_triggers:
+                cleaned = str(word or "").strip()
+                if not cleaned:
+                    continue
+                folded = cleaned.casefold()
+                if folded in seen:
+                    continue
+                seen.add(folded)
+                if folded not in lowered_prompt:
+                    missing.append(cleaned)
+        if not missing:
+            return positive_prompt, []
+        prefix = ", ".join(missing)
+        if not positive_prompt.strip():
+            return prefix, missing
+        return f"{prefix}, {positive_prompt}", missing
 
     @staticmethod
     def _set_binding(workflow: dict[str, Any], binding: WorkflowBinding, value: Any) -> None:

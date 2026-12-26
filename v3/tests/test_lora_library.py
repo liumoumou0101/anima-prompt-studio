@@ -96,3 +96,99 @@ def test_metadata_normalizes_empty_and_duplicate_trigger_words(tmp_path):
     item = library.update(sha, {'trigger_words': [' CF ', '', 'CF'], 'model_profiles': [' ', 'anima_turbo_v1_1']})
     assert item['trigger_words'] == ['CF']
     assert item['model_profiles'] == ['anima_turbo_v1_1']
+
+
+def test_category_inference_rich_metadata_and_extended_slider_weight_bounds(tmp_path):
+    library = LoraLibrary(tmp_path / 'state.db', tmp_path / 'loras')
+    slider_sha = tensor_file(library.root / 'anima' / '滑块与视角' / 'angle.safetensors', b'1111')
+    r18_sha = tensor_file(library.root / 'anima' / '姿势与R18' / 'pose.safetensors', b'2222')
+    scanned = {item['sha256']: item for item in library.scan()['items']}
+    assert scanned[slider_sha]['family'] == 'anima'
+    assert scanned[slider_sha]['category'] == 'slider'
+    assert scanned[r18_sha]['category'] == 'pose_r18'
+
+    updated = library.update(slider_sha, {
+        'name': '仰俯角滑块',
+        'category': 'slider',
+        'summary': '双向俯仰角控制',
+        'weight_hint': '-1.5 ~ +1.5（负=仰拍，正=俯拍）',
+        'notes': '建议配合 POV 滑块使用',
+        'tags': ['仰拍', ' 俯拍 ', '仰拍'],
+        'favorite': True,
+        'weight': 4.5,
+    })
+    assert updated['summary'] == '双向俯仰角控制'
+    assert updated['weight_hint'] == '-1.5 ~ +1.5（负=仰拍，正=俯拍）'
+    assert updated['tags'] == ['仰拍', '俯拍']
+    assert updated['favorite'] is True
+    assert updated['weight'] == 4.5
+
+    listed = library.list()['items']
+    assert listed[0]['sha256'] == slider_sha  # favorites sort first
+
+    with pytest.raises(ValueError):
+        library.update(slider_sha, {'weight': 7.0})
+    with pytest.raises(ValueError):
+        library.update(slider_sha, {'category': 'not_a_category'})
+
+
+def test_subcategory_conflict_group_cover_and_batch_update(tmp_path):
+    import io
+    from PIL import Image
+
+    library = LoraLibrary(tmp_path / 'state.db', tmp_path / 'loras')
+    s1 = tensor_file(library.root / 'anima' / 'style1.safetensors', b'aaaa')
+    s2 = tensor_file(library.root / 'anima' / 'style2.safetensors', b'bbbb')
+    library.scan()
+
+    batch = library.batch_update(
+        [s1, s2],
+        {'category': 'style', 'subcategory': '画师风格', 'conflict_group': 'style_exclusive', 'favorite': True},
+    )
+    assert batch['updated'] == 2
+    assert len(batch['items']) == 2
+    assert all(item['category'] == 'style' for item in batch['items'])
+    assert all(item['subcategory'] == '画师风格' for item in batch['items'])
+    assert all(item['conflict_group'] == 'style_exclusive' for item in batch['items'])
+    assert all(item['favorite'] is True for item in batch['items'])
+
+    # Gallery cover reference
+    with_gallery = library.update(s1, {'cover_image': 'gallery:proj/img_01.png'})
+    assert with_gallery['cover_image'] == 'gallery:proj/img_01.png'
+    assert with_gallery['cover_thumbnail_url'].startswith('/api/v3/gallery/assets/thumbnail?path=')
+
+    # Uploaded custom cover (converted to WebP)
+    buf = io.BytesIO()
+    Image.new('RGB', (32, 32), (120, 180, 90)).save(buf, format='PNG')
+    with_upload = library.save_cover_bytes(s2, buf.getvalue())
+    assert with_upload['cover_image'].startswith(f'upload:{s2}_')
+    assert with_upload['cover_image'].endswith('.webp')
+    assert with_upload['cover_thumbnail_url'].startswith(f'/api/v3/loras/{s2}/cover')
+    cover_file = library.cover_file_path(s2)
+    assert cover_file is not None and cover_file.is_file()
+
+    # Clearing cover removes reference
+    cleared = library.update(s2, {'cover_image': ''})
+    assert cleared['cover_image'] == ''
+    assert cleared['cover_thumbnail_url'] == ''
+    assert library.cover_file_path(s2) is None
+
+    # Turbo compatibility and recommended_models
+    compat = library.update(s1, {'turbo_compat': 'avoid', 'recommended_models': 'Anima Aesthetic / Base（不适合 Turbo）'})
+    assert compat['turbo_compat'] == 'avoid'
+    assert 'Aesthetic' in compat['recommended_models']
+
+
+def test_workflow_compiler_auto_injects_enabled_lora_triggers_with_dedup():
+    from anima_prompt_studio.domain.models import LoRASelection
+    from anima_prompt_studio_v3.core.workflow_compiler import V3WorkflowCompiler
+
+    loras = [
+        LoRASelection(logical_id='a', file_name='a.safetensors', weight=0.9, enabled=True, trigger_words=['@k4nz4r1n', 'masterpiece']),
+        LoRASelection(logical_id='b', file_name='b.safetensors', weight=0.8, enabled=True, trigger_words=['@K4NZ4R1N', '@anifr']),
+        LoRASelection(logical_id='c', file_name='c.safetensors', weight=0.8, enabled=False, trigger_words=['@disabled_trigger']),
+    ]
+    active = [item for item in loras if item.enabled]
+    text, injected = V3WorkflowCompiler._inject_lora_triggers('masterpiece, 1girl, white hair', active)
+    assert injected == ['@k4nz4r1n', '@anifr']
+    assert text == '@k4nz4r1n, @anifr, masterpiece, 1girl, white hair'

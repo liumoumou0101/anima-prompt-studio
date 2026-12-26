@@ -12,6 +12,7 @@ dist/
 /reports/
 /.local/
 /loras/
+/loras_drive_upload/
 /release/
 web_gallery/node_modules/
 /*.zip

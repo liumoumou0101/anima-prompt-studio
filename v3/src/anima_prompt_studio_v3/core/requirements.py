@@ -179,7 +179,7 @@ class LoraSource(ContractModel):
 class RequirementLora(ContractModel, LoRAStackFields):
     logical_id: ShortText
     file_name: str = Field(min_length=1, max_length=1000)
-    weight: float = Field(default=1.0, ge=-2, le=2)
+    weight: float = Field(default=1.0, ge=-6, le=6)
     trigger_words: list[ShortText] = Field(default_factory=list, max_length=32)
     required: bool = True
     source: LoraSource = Field(default_factory=LoraSource)

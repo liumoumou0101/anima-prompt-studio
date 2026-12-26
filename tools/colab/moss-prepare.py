@@ -1,6 +1,7 @@
 #@title 2. 准备模型库
 MODEL_GROUP = "全部" #@param ["全部", "仅 ANIMA", "仅 MOSS"]
 MODEL_ID = "按模型组" #@param ["按模型组", "moss_image_sft_int8", "anima_turbo_v1_1", "anima_aesthetic_v1_1", "anima_base_v1", "wai_anima_v1_0", "animayume_v1_5_base", "miaomiao_harem_anima_v1_6"]
+PRELOAD_DRIVE_LORAS = True #@param {type:"boolean"}
 import json
 from pathlib import PurePosixPath
 
@@ -169,6 +170,106 @@ def model_storage_plan(specs):
     return result
 
 
+def preload_drive_loras(model_store=None, local_models=None, enabled=True, max_workers=4):
+    """Copy verified content-addressed LoRAs from Drive into local SSD at startup."""
+    import concurrent.futures
+    import hashlib
+    import os
+    import re
+    import stat
+    import tempfile
+    from pathlib import Path
+
+    summary = {'copied': 0, 'reused': 0, 'skipped': 0, 'bytes': 0}
+    if not enabled:
+        print('已关闭启动预加载云盘 LoRA（将按需从云盘恢复）。', flush=True)
+        return summary
+    store_root = Path(model_store) if model_store is not None else globals().get('MODEL_STORE')
+    local_root = Path(local_models) if local_models is not None else globals().get('LOCAL_MODELS')
+    if not store_root or not local_root:
+        return summary
+    drive_dir = store_root / 'loras' / 'anima_library'
+    if drive_dir.is_symlink() or not drive_dir.is_dir():
+        return summary
+    for ancestor in (local_root, local_root / 'loras', local_root / 'loras' / 'anima_library'):
+        if ancestor.is_symlink() or (ancestor.exists() and not ancestor.is_dir()):
+            raise RuntimeError(f'本地 LoRA 目录不是常规目录：{ancestor}')
+    local_dir = local_root / 'loras' / 'anima_library'
+    local_dir.mkdir(parents=True, exist_ok=True)
+
+    sha_re = re.compile(r'^[0-9a-f]{64}$')
+    candidates = []
+    for entry in sorted(drive_dir.iterdir(), key=lambda p: p.name):
+        if not entry.name.endswith('.safetensors'):
+            continue
+        sha = entry.name[:-12]
+        if not sha_re.fullmatch(sha):
+            continue
+        try:
+            st = os.lstat(entry)
+        except OSError:
+            summary['skipped'] += 1
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            summary['skipped'] += 1
+            continue
+        candidates.append((entry, sha, st.st_size))
+
+    if not candidates:
+        return summary
+
+    print(f'[3.5/4] 发现云盘 LoRA 缓存 {len(candidates)} 个，正在预加载到本地 SSD…', flush=True)
+
+    def copy_one(item):
+        src, sha, size = item
+        dst = local_dir / src.name
+        try:
+            if dst.exists():
+                dst_st = os.lstat(dst)
+                if not stat.S_ISLNK(dst_st.st_mode) and stat.S_ISREG(dst_st.st_mode) and dst_st.st_size == size:
+                    return ('reused', size, None)
+            fd, temp_name = tempfile.mkstemp(prefix='.' + sha + '-', suffix='.part', dir=local_dir)
+            temp_path = Path(temp_name)
+            try:
+                digest = hashlib.sha256()
+                copied_bytes = 0
+                with os.fdopen(fd, 'wb') as out, open(src, 'rb') as inp:
+                    while True:
+                        chunk = inp.read(4 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                        copied_bytes += len(chunk)
+                    out.flush()
+                if copied_bytes != size or digest.hexdigest() != sha:
+                    temp_path.unlink(missing_ok=True)
+                    return ('skipped', 0, f'{src.name} 校验不一致，已跳过')
+                os.replace(temp_path, dst)
+                return ('copied', copied_bytes, None)
+            finally:
+                temp_path.unlink(missing_ok=True)
+        except OSError as exc:
+            return ('skipped', 0, f'{src.name} 读取失败：{exc}')
+
+    workers = max(1, min(int(max_workers), len(candidates)))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for outcome, nbytes, warn in pool.map(copy_one, candidates):
+            summary[outcome] += 1
+            summary['bytes'] += nbytes
+            if warn:
+                print('  [跳过]', warn, flush=True)
+
+    gb = summary['bytes'] / (1024 ** 3)
+    print(
+        f'云盘 LoRA 预加载完成：新增拷贝 {summary["copied"]} 个，复用 {summary["reused"]} 个'
+        + (f'，跳过 {summary["skipped"]} 个' if summary['skipped'] else '')
+        + f'（共 {gb:.2f} GB）。',
+        flush=True,
+    )
+    return summary
+
+
 
 def prepare_workflow_template(workflows):
     selected = globals().get('SELECTED_MODEL_IDS', [])
@@ -285,6 +386,7 @@ def prepare_environment():
     (DRIVE_ROOT/'model_manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     if 'MODEL_REGISTRY' in globals():
         (DRIVE_ROOT/'model_registry.json').write_text(json.dumps(MODEL_REGISTRY, ensure_ascii=False, indent=2), encoding='utf-8')
+    preload_drive_loras(MODEL_STORE, LOCAL_MODELS, globals().get('PRELOAD_DRIVE_LORAS', True))
     print('[4/4] 准备工作流和用户设置', flush=True)
     user = DRIVE_ROOT/'user'
     old_user = Path('/content/drive/MyDrive/ComfyUI/user')

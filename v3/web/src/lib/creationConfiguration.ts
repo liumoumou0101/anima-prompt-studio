@@ -1,5 +1,6 @@
 import type {CreationConfiguration, GenerationTarget, WorkbenchGenerationSettings, WorkflowParameterSchema} from "./types";
 import {CORE_PARAMETER_KEYS, isDefaultGenerationSettings, legacyGenerationValues} from "./generationDefaults";
+import {readAutoInjectLoraTriggers} from "./loraLibrary";
 import {schemaForTarget, validateParameter} from "./workflowParameterSchema";
 export type {CreationConfiguration, ExecutionPolicy} from "./types";
 
@@ -170,11 +171,17 @@ export function settingsFromConfiguration(configuration:CreationConfiguration, p
 }
 export type GenerationParameterPayload = Pick<WorkbenchGenerationSettings,"preset_id"|"steps"|"cfg"|"sampler"|"scheduler"|"seed"|"batch_size">
   & Partial<Pick<WorkbenchGenerationSettings,"width"|"height">>
-  & {parameter_schema:WorkflowParameterSchema;workflow_parameter_overrides:Record<string,number|string>};
+  & {parameter_schema:WorkflowParameterSchema;workflow_parameter_overrides:Record<string,number|string>;auto_inject_lora_triggers?:boolean};
 
 export function configurationToGenerationPayload(configuration:CreationConfiguration,schema:WorkflowParameterSchema):GenerationParameterPayload {
   const result = resolveConfiguration(configuration,schema);
   if (!result.valid) throw new Error(Object.values(result.errors).join("；"));
   const core = Object.fromEntries(Object.entries(result.values).filter(([key])=>CORE_PARAMETER_KEYS.some(field=>field===key)));
-  return {preset_id:configuration.baseRecipeId, ...core, parameter_schema:schema,workflow_parameter_overrides:result.values} as GenerationParameterPayload;
+  return {
+    preset_id:configuration.baseRecipeId,
+    ...core,
+    parameter_schema:schema,
+    workflow_parameter_overrides:result.values,
+    auto_inject_lora_triggers:readAutoInjectLoraTriggers(),
+  } as GenerationParameterPayload;
 }

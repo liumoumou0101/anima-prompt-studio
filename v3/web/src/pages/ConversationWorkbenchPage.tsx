@@ -1282,7 +1282,6 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
     let request=retry&&pending?pending:null;
     if(!request){
       if(loraPrep.blocked)throw new Error(loraPrep.message);
-      if(loraPrep.state!=="idle")await loraPrep.verifyCurrent();
       if(!value.positive.trim())throw new Error("请填写或更新正向提示词。");
       setGenerationIntent(null);
       const policy=value.settings.execution_policy||executionPolicy;

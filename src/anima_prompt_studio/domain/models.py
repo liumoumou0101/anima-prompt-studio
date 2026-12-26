@@ -166,7 +166,7 @@ class LoRAStackFields(BaseModel):
     file_name: str
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     enabled: bool = True
-    clip_weight: float | None = Field(default=None, ge=-2, le=2, allow_inf_nan=False)
+    clip_weight: float | None = Field(default=None, ge=-6, le=6, allow_inf_nan=False)
 
     @model_serializer(mode="wrap")
     def serialize_stack_fields(self, handler):

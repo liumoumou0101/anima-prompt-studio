@@ -97,3 +97,94 @@ def test_lora_identity_probes_authenticated_gateway_and_rejects_same_url_restart
         assert 'test-access-token' not in stale.text
     assert calls == [('get', remote.http_base_url + '/_moss/info')] * 3
     assert manager._read('environment_epoch:' + remote.id) == 1
+
+
+def test_batch_update_and_cover_upload_api(tmp_path):
+    import io
+    from PIL import Image
+
+    library = LoraLibrary(tmp_path / 'state.db', tmp_path / 'loras')
+    s1 = tensor_file(library.root / 'anima' / 'a.safetensors', b'1111')
+    s2 = tensor_file(library.root / 'anima' / 'b.safetensors', b'2222')
+    app = FastAPI()
+    register_lora_routes(app, library.database, lambda: None, library_root=library.root)
+    with TestClient(app) as client:
+        client.post('/api/v3/loras/scan')
+        res = client.post(
+            '/api/v3/loras/batch-update',
+            json={
+                'sha256s': [s1, s2],
+                'category': 'pose_r18',
+                'subcategory': '互动与POV',
+                'conflict_group': 'pose_exclusive',
+                'favorite': True,
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body['updated'] == 2
+        assert all(item['subcategory'] == '互动与POV' for item in body['items'])
+
+        buf = io.BytesIO()
+        Image.new('RGB', (48, 48), (40, 120, 200)).save(buf, format='PNG')
+        up = client.post(
+            f'/api/v3/loras/{s1}/cover',
+            files={'file': ('preview.png', buf.getvalue(), 'image/png')},
+        )
+        assert up.status_code == 200, up.text
+        assert up.json()['cover_image'].startswith(f'upload:{s1}_')
+        assert up.json()['cover_image'].endswith('.webp')
+
+        img = client.get(f'/api/v3/loras/{s1}/cover')
+        assert img.status_code == 200
+        assert img.headers['content-type'] == 'image/webp'
+        assert len(img.content) > 10
+
+
+def test_multi_lora_sync_runs_concurrently_and_preserves_order(tmp_path):
+    library = LoraLibrary(tmp_path / 'state.db', tmp_path / 'loras')
+    shas = [tensor_file(library.root / 'anima' / f'l{i}.safetensors', f'v00{i}'.encode()) for i in range(3)]
+    profile = SimpleNamespace(model_dump=lambda **kwargs: {'connection_type': 'http', 'http_session_id': 'current'})
+    active = {'now': 0, 'peak': 0}
+
+    class Client:
+        def ensure(self, remote_id, digest, path, progress=None, expected_signature=None):
+            active['now'] += 1
+            active['peak'] = max(active['peak'], active['now'])
+            try:
+                time.sleep(0.05)
+            finally:
+                active['now'] -= 1
+            return {
+                'sha256': digest,
+                'file_name': f'anima_library/{digest}.safetensors',
+                'installed': True,
+                'cached': True,
+                'uploaded_bytes': 0,
+                'restored': True,
+            }
+
+    class Manager:
+        def remote(self, remote_id): return profile
+        def inspect(self, remote_id): pass
+        def _read(self, key, default):
+            if key.startswith('workflow_capabilities:'):
+                return {'object_info': {'LoraLoader': {'input': {'required': {'lora_name': [
+                    [f'anima_library/{s}.safetensors' for s in shas]
+                ]}}}}}
+            return default
+
+    app = FastAPI()
+    register_lora_routes(app, library.database, lambda: None, library_root=library.root, asset_client=Client(), manager=Manager())
+    with TestClient(app) as client:
+        client.post('/api/v3/loras/scan')
+        res = client.post('/api/v3/loras/environments/env-1/sync', json={'sha256s': shas})
+        assert res.status_code == 200
+        for _ in range(100):
+            job = client.get('/api/v3/loras/jobs/' + res.json()['id']).json()
+            if job['state'] in {'completed', 'failed'}:
+                break
+            time.sleep(0.02)
+        assert job['state'] == 'completed', job
+        assert [r['sha256'] for r in job['results']] == shas
+        assert active['peak'] >= 2

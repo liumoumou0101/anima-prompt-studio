@@ -485,7 +485,7 @@
   white-space: nowrap;
 }
 .workbench-detail-modal {
-  width: min(960px, 100%);
+  width: min(1440px, 94vw);
 }
 .workbench-actual-input-modal {
   display: flex;

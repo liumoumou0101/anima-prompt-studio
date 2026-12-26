@@ -48,7 +48,7 @@ dialog.prompt-tools-sheet {
   position: fixed;
   inset: 0 0 0 auto;
   box-sizing: border-box;
-  width: 760px;
+  width: clamp(680px, 46vw, 960px);
   max-width: calc(100% - 32px);
   height: 100vh;
   height: 100dvh;

@@ -33,6 +33,7 @@ class LoraGatewayStore:
         self.runtime_root = Path(model_root).absolute() if model_root else None
         self.drive_root = Path(catalog_path).absolute().parent / 'models' if catalog_path else None
         self.locks = {}
+        self._verified_cache = {}
 
     def lock(self, sha256):
         return self.locks.setdefault(sha256, asyncio.Lock())
@@ -76,9 +77,41 @@ class LoraGatewayStore:
                 return 0
             return before.st_size if digest.hexdigest() == sha256 else 0
 
+    def cached_verified_size(self, path, sha256):
+        key = (str(path), sha256)
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0))
+        except FileNotFoundError:
+            self._verified_cache.pop(key, None)
+            return 0
+        except OSError as exc:
+            self._verified_cache.pop(key, None)
+            raise LoraAssetConflict('Cannot safely read LoRA asset') from exc
+        with os.fdopen(fd, 'rb') as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= LORA_MAX_BYTES:
+                self._verified_cache.pop(key, None)
+                return 0
+            stamp = (before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino)
+            if self._verified_cache.get(key) == stamp:
+                return before.st_size
+            digest = hashlib.sha256()
+            while chunk := stream.read(LORA_CHUNK_BYTES):
+                digest.update(chunk)
+            after = os.fstat(stream.fileno())
+            if ((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+                self._verified_cache.pop(key, None)
+                return 0
+            if digest.hexdigest() == sha256:
+                self._verified_cache[key] = stamp
+                return before.st_size
+            self._verified_cache.pop(key, None)
+            return 0
+
     def status(self, sha256):
-        runtime = self.verified_size(self.path(self.runtime_root, sha256), sha256)
-        cached = self.verified_size(self.path(self.drive_root, sha256), sha256)
+        runtime = self.cached_verified_size(self.path(self.runtime_root, sha256), sha256)
+        cached = self.cached_verified_size(self.path(self.drive_root, sha256), sha256)
         result = {'sha256': sha256, 'size_bytes': runtime or cached,
                 'cached': bool(cached), 'installed': bool(runtime),
                 'file_name': 'anima_library/' + sha256 + '.safetensors'}
@@ -180,7 +213,7 @@ class LoraGatewayStore:
 
     def install(self, sha256):
         source = self.path(self.drive_root, sha256)
-        if not self.verified_size(source, sha256):
+        if not self.cached_verified_size(source, sha256):
             raise LoraAssetConflict('Verified Drive cache is not available')
         target = self.path(self.runtime_root, sha256, create=True)
         fd, name = tempfile.mkstemp(prefix='.' + sha256 + '-', suffix='.part', dir=target.parent)
@@ -200,6 +233,8 @@ class LoraGatewayStore:
                 raise LoraAssetInvalid('Drive asset changed during restoration')
             self.path(self.runtime_root, sha256)
             os.replace(temporary, target)
+            st = os.lstat(target)
+            self._verified_cache[(str(target), sha256)] = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
         finally:
             temporary.unlink(missing_ok=True)
 

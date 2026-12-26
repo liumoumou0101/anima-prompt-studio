@@ -13,8 +13,8 @@ from threading import Lock
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import Depends
-from fastapi.responses import JSONResponse
+from fastapi import Depends, File, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..remote.comfy_client import ComfyAPIError
@@ -28,15 +28,38 @@ class LoraEdit(BaseModel):
     model_config = ConfigDict(extra='forbid')
     name: str | None = Field(default=None, min_length=1, max_length=200)
     family: Literal['anima', 'moss', 'krea', 'sdxl', 'unknown'] | None = None
+    category: Literal['style', 'detail', 'slider', 'effect', 'background', 'pose_r18', 'character', 'other'] | None = None
+    subcategory: str | None = Field(default=None, max_length=60)
+    conflict_group: str | None = Field(default=None, max_length=60)
+    turbo_compat: Literal['', 'good', 'caution', 'avoid'] | None = None
+    recommended_models: str | None = Field(default=None, max_length=120)
+    cover_image: str | None = Field(default=None, max_length=500)
+    summary: str | None = Field(default=None, max_length=240)
+    weight_hint: str | None = Field(default=None, max_length=200)
+    notes: str | None = Field(default=None, max_length=2000)
+    tags: list[str] | None = Field(default=None, max_length=32)
+    favorite: bool | None = None
     model_profiles: list[str] | None = Field(default=None, max_length=100)
     trigger_words: list[str] | None = Field(default=None, max_length=32)
-    weight: float | None = Field(default=None, ge=-2, le=2)
-    clip_weight: float | None = Field(default=None, ge=-2, le=2)
+    weight: float | None = Field(default=None, ge=-6, le=6)
+    clip_weight: float | None = Field(default=None, ge=-6, le=6)
+
+
+class LoraBatchEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    sha256s: list[str] = Field(min_length=1, max_length=300)
+    family: Literal['anima', 'moss', 'krea', 'sdxl', 'unknown'] | None = None
+    category: Literal['style', 'detail', 'slider', 'effect', 'background', 'pose_r18', 'character', 'other'] | None = None
+    subcategory: str | None = Field(default=None, max_length=60)
+    conflict_group: str | None = Field(default=None, max_length=60)
+    turbo_compat: Literal['', 'good', 'caution', 'avoid'] | None = None
+    recommended_models: str | None = Field(default=None, max_length=120)
+    favorite: bool | None = None
 
 
 class LoraSyncRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    sha256s: list[str] = Field(min_length=1, max_length=16)
+    sha256s: list[str] = Field(min_length=1, max_length=256)
 
 
 class LoraPresetFromGalleryRequest(BaseModel):
@@ -60,6 +83,7 @@ class LoraSyncJobs:
     def __init__(self, library, manager, client=None):
         self.library, self.manager, self.client = library, manager, client
         self.jobs, self.active = {}, {}
+        self._known_installed: dict[tuple[str, tuple], set[str]] = {}
         self.lock = Lock()
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='lora-sync')
 
@@ -106,14 +130,55 @@ class LoraSyncJobs:
         for sha in hashes:
             self.library.get(sha)
         stamp = self._signature(remote_id)
+        env_sig = hashlib.sha256(json.dumps(stamp, separators=(',', ':')).encode()).hexdigest()
         key = (remote_id, stamp, tuple(sorted(hashes)))
         with self.lock:
             if key in self.active:
                 return deepcopy(self.jobs[self.active[key]])
+            # Fast-path: if every requested LoRA is already confirmed on this live runtime
+            # and present in fresh capability cache, return immediately with zero network hops.
+            known = self._known_installed.get((remote_id, stamp), set())
+            if self.client is None and hashes and all(sha in known for sha in hashes):
+                snapshot = self.manager._read('workflow_capabilities:' + remote_id, {})
+                cache_fresh = (
+                    isinstance(snapshot, dict)
+                    and not snapshot.get('error')
+                    and snapshot.get('fingerprint') == stamp[0]
+                    and 0 <= time.time() - snapshot.get('checked_at', 0) < TTL
+                )
+                cap_files = self._capability_lora_files(snapshot) if cache_fresh else set()
+                if cache_fresh and all(remote_file_name(sha) in cap_files for sha in hashes):
+                    job_id = str(uuid4())
+                    results = [
+                        {
+                            'sha256': sha,
+                            'file_name': remote_file_name(sha),
+                            'installed': True,
+                            'cached': True,
+                            'uploaded_bytes': 0,
+                            'restored': False,
+                        }
+                        for sha in hashes
+                    ]
+                    job = {
+                        'id': job_id,
+                        'state': 'completed',
+                        'progress': 1,
+                        'total': len(hashes),
+                        'completed': len(hashes),
+                        'message': '当前环境已就绪',
+                        'remote_id': remote_id,
+                        'results': results,
+                        'installed_inventory': sorted(known),
+                        'error': None,
+                        'environment_signature': env_sig,
+                    }
+                    self.jobs[job_id] = job
+                    return deepcopy(job)
             job_id = str(uuid4())
-            job = {'id': job_id, 'state': 'queued', 'progress': 0, 'message': '正在准备 LoRA',
-                   'remote_id': remote_id, 'results': [], 'error': None,
-                   'environment_signature': hashlib.sha256(json.dumps(stamp, separators=(',', ':')).encode()).hexdigest()}
+            job = {'id': job_id, 'state': 'queued', 'progress': 0, 'total': len(hashes), 'completed': 0,
+                   'message': '正在准备 LoRA', 'remote_id': remote_id, 'results': [], 'error': None,
+                   'environment_signature': env_sig}
             self.jobs[job_id], self.active[key] = job, job_id
             # Bound retained, finished job summaries without evicting active jobs.
             finished = [i for i, value in self.jobs.items() if value['state'] in {'completed', 'failed'}]
@@ -180,7 +245,7 @@ class LoraSyncJobs:
                     }
                     for sha in hashes
                 ]
-                self._update(job_id, state='completed', progress=1, message='当前环境已就绪', results=results)
+                self._update(job_id, state='completed', progress=1, completed=len(hashes), message='当前环境已就绪', results=results)
                 return
 
             if self.client is None:
@@ -188,12 +253,43 @@ class LoraSyncJobs:
                 client = LoraAssetClient(self.manager)
             else:
                 client = self.client
-            for index, sha in enumerate(hashes):
+
+            # One-shot inventory check on live HTTPS gateway avoids per-LoRA round-trips
+            # for every LoRA already preheated on Colab local SSD.
+            with self.lock:
+                known = set(self._known_installed.get((remote_id, stamp), set()))
+            if self.client is None and any(sha not in known for sha in hashes):
+                inventory = client.list_installed(remote_id)
+                if inventory:
+                    known.update(inventory)
+                    with self.lock:
+                        self._known_installed.setdefault((remote_id, stamp), set()).update(inventory)
+
+            pending_pairs = []
+            ordered_results: list[dict | None] = [None] * len(hashes)
+            for idx, sha in enumerate(hashes):
+                if self.client is None and sha in known:
+                    ordered_results[idx] = {
+                        'sha256': sha,
+                        'file_name': remote_file_name(sha),
+                        'installed': True,
+                        'cached': True,
+                        'uploaded_bytes': 0,
+                        'restored': False,
+                    }
+                else:
+                    pending_pairs.append((idx, sha))
+
+            if not pending_pairs:
+                results.extend(r for r in ordered_results if r is not None)
+                self._update(job_id, results=list(results), completed=len(hashes), progress=1)
+            elif len(pending_pairs) == 1:
+                idx, sha = pending_pairs[0]
                 def progress(value):
                     total = value.get('total_bytes') or 1
                     fraction = min(1, value.get('uploaded_bytes', 0) / total)
-                    self._update(job_id, progress=round((index + fraction) / len(hashes), 3),
-                                 message=value.get('message', '正在准备 LoRA'))
+                    base_msg = value.get('message', '正在准备 LoRA')
+                    self._update(job_id, progress=round(fraction, 3), completed=len(hashes) - 1, message=base_msg)
                 if self._signature(remote_id) != stamp:
                     raise ValueError('连接已发生变化，请重新准备当前环境。')
                 result = client.ensure(
@@ -203,8 +299,69 @@ class LoraSyncJobs:
                     progress=progress,
                     expected_signature=stamp,
                 )
-                results.append(result)
-                self._update(job_id, results=list(results), progress=(index + 1) / len(hashes))
+                ordered_results[idx] = result
+                results.extend(r for r in ordered_results if r is not None)
+                self._update(job_id, results=list(results), completed=len(hashes), progress=1)
+            else:
+                item_fractions: list[float] = [0.0 if r is None else 1.0 for r in ordered_results]
+                completed_count = sum(1 for r in ordered_results if r is not None)
+                progress_lock = Lock()
+
+                def _prepare_one(index: int, sha: str):
+                    nonlocal completed_count
+                    def progress(value):
+                        total = value.get('total_bytes') or 1
+                        fraction = min(1.0, float(value.get('uploaded_bytes', 0)) / total)
+                        base_msg = value.get('message', '正在准备 LoRA')
+                        with progress_lock:
+                            item_fractions[index] = max(item_fractions[index], fraction)
+                            overall = round(sum(item_fractions) / len(hashes), 3)
+                            done = completed_count
+                        self._update(
+                            job_id,
+                            progress=overall,
+                            completed=done,
+                            message=f'[{done}/{len(hashes)}] {base_msg}',
+                        )
+
+                    if self._signature(remote_id) != stamp:
+                        raise ValueError('连接已发生变化，请重新准备当前环境。')
+                    res = client.ensure(
+                        remote_id,
+                        sha,
+                        lambda s=sha: self.library.local_path(s, verify_digest=False),
+                        progress=progress,
+                        expected_signature=stamp,
+                    )
+                    with progress_lock:
+                        ordered_results[index] = res
+                        item_fractions[index] = 1.0
+                        completed_count += 1
+                        snapshot_results = [r for r in ordered_results if r is not None]
+                        overall = round(sum(item_fractions) / len(hashes), 3)
+                        done = completed_count
+                    self._update(
+                        job_id,
+                        results=snapshot_results,
+                        completed=done,
+                        progress=overall,
+                        message=f'已准备 {done}/{len(hashes)} 个 LoRA',
+                    )
+                    return res
+
+                max_workers = min(3, len(pending_pairs))
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_prepare_one, idx, sha) for idx, sha in pending_pairs]
+                    for fut in futures:
+                        fut.result()
+                results.extend(r for r in ordered_results if r is not None)
+
+            installed_now = {r['sha256'] for r in results if r.get('installed')}
+            if installed_now:
+                with self.lock:
+                    bucket = self._known_installed.setdefault((remote_id, stamp), set())
+                    bucket.update(installed_now)
+                    known = set(bucket)
             if self._signature(remote_id) != stamp:
                 raise ValueError('连接已发生变化，请重新准备当前环境。')
 
@@ -231,7 +388,15 @@ class LoraSyncJobs:
                 files = self._capability_lora_files(snapshot)
             if any(result['file_name'] not in files for result in results):
                 raise ValueError('文件已保存，但 ComfyUI 尚未识别 LoRA 目录。请检查模型目录后重新准备。')
-            self._update(job_id, state='completed', progress=1, message='当前环境已就绪', results=results)
+            self._update(
+                job_id,
+                state='completed',
+                progress=1,
+                completed=len(hashes),
+                message='当前环境已就绪',
+                results=results,
+                installed_inventory=sorted(known) if self.client is None else None,
+            )
         except Exception as exc:
             message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else '同步失败，请检查当前连接后重试。'
             self._update(job_id, state='failed', error=message[:500], message=message[:500], results=results)
@@ -282,13 +447,82 @@ def register_lora_routes(app, database, require_session, *, library_root=None, a
             return {'root_path': str(library.root), 'opened': True}
         return guarded(run)
 
+    @app.post(root + '/batch-update', dependencies=[Depends(require_session)])
+    def batch_edit(payload: LoraBatchEdit):
+        value = payload.model_dump(exclude_unset=True)
+        sha256s = value.pop('sha256s', [])
+        for field in ('family', 'category', 'subcategory', 'conflict_group', 'favorite'):
+            if field in value and value[field] is None:
+                return JSONResponse({'error': {'code': 'lora_invalid', 'message': '批量更新项不能留空。'}}, status_code=422)
+        return guarded(lambda: library.batch_update(sha256s, value))
+
+    @app.get(root + '/from-gallery', dependencies=[Depends(require_session)])
+    def loras_from_gallery(path: str):
+        def run():
+            gallery_service = getattr(app.state, 'gallery_service', None)
+            if gallery_service is None:
+                return {'sha256s': [], 'items': []}
+            from pathlib import Path as _Path
+            from ..storage.runtime_repository import SQLiteRepository
+            normalized = _Path(path).as_posix()
+            items = gallery_service.list_assets(limit=1000).get('items', [])
+            asset = next((item for item in items if item.get('path') == normalized), None)
+            if asset is None:
+                return {'sha256s': [], 'items': []}
+            batch_id = str(asset.get('batch_id') or '')
+            found: list[str] = []
+            if batch_id and not batch_id.startswith('folder:') and library.database.is_file():
+                repo = SQLiteRepository(library.database)
+                try:
+                    try:
+                        run_obj = repo.get_generation_run(batch_id)
+                    except KeyError:
+                        run_obj = None
+                finally:
+                    repo.close()
+                if run_obj is not None:
+                    prompt_job = run_obj.request_json.get('prompt_job') if isinstance(run_obj.request_json, dict) else {}
+                    if isinstance(prompt_job, dict):
+                        for entry in prompt_job.get('lora_selection') or []:
+                            if isinstance(entry, dict) and entry.get('sha256'):
+                                found.append(str(entry['sha256']))
+                    if not found and isinstance(run_obj.actual_workflow, dict) and run_obj.actual_workflow:
+                        try:
+                            for entry in extract_loras_from_workflow(run_obj.actual_workflow, library):
+                                if entry.get('sha256'):
+                                    found.append(str(entry['sha256']))
+                        except ValueError:
+                            pass
+            unique = list(dict.fromkeys(found))
+            lib_map = {item['sha256']: item for item in library.list()['items']}
+            return {'sha256s': unique, 'items': [lib_map[s] for s in unique if s in lib_map]}
+        return guarded(run)
+
     @app.put(root + '/{sha256}', dependencies=[Depends(require_session)])
     def edit(sha256: str, payload: LoraEdit):
         value = payload.model_dump(exclude_unset=True)
-        for field in ('name', 'family', 'weight', 'trigger_words', 'model_profiles'):
+        for field in (
+            'name', 'family', 'category', 'subcategory', 'conflict_group', 'turbo_compat', 'recommended_models',
+            'cover_image', 'summary', 'weight_hint', 'notes', 'tags', 'favorite', 'weight', 'trigger_words', 'model_profiles',
+        ):
             if field in value and value[field] is None:
                 return JSONResponse({'error': {'code': 'lora_invalid', 'message': '该资料项不能留空。'}}, status_code=422)
         return guarded(lambda: library.update(sha256, value))
+
+    @app.post(root + '/{sha256}/cover', dependencies=[Depends(require_session)])
+    async def upload_cover(sha256: str, file: UploadFile = File(...)):
+        raw = await file.read()
+        return guarded(lambda: library.save_cover_bytes(sha256, raw))
+
+    @app.get(root + '/{sha256}/cover')
+    def get_cover(sha256: str):
+        try:
+            path = library.cover_file_path(sha256)
+        except (KeyError, ValueError):
+            path = None
+        if path is None:
+            return JSONResponse({'error': {'code': 'lora_cover_not_found', 'message': '封面不存在。'}}, status_code=404)
+        return FileResponse(path, media_type='image/webp', headers={'Cache-Control': 'public, max-age=31536000, immutable'})
 
     @app.delete(root + '/{sha256}', dependencies=[Depends(require_session)])
     def remove(sha256: str):

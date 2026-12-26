@@ -813,7 +813,6 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
     setGenerationBusy(true);
     setError("");
     try {
-      if(loraPrep.state!=="idle")await loraPrep.verifyCurrent();
       const saved=workspace ? await saveConditions(workspace, configuration, schema, false, activeOutput) : undefined;
       if(!mounted.current)return;
       if(saved && (!saved.draft.compiled?.compiled_token || saved.id!==workspace?.id || saved.draft.model_profile!==MODEL))

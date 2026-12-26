@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import re
 import threading
 import time
 from contextlib import contextmanager, ExitStack
@@ -190,6 +192,13 @@ class RemoteExecutionCoordinator:
                     self._update(run, GenerationRunState.PREPARING, "正在校验模型文件与采样参数", 0.16)
                     with self._timed(timing, "input_validation"):
                         invalid_inputs = input_validator(rendered.workflow) if callable(input_validator) else []
+                    if invalid_inputs and self._has_missing_library_lora_error(invalid_inputs):
+                        missing_shas = self._extract_library_lora_shas(rendered.workflow)
+                        if missing_shas and self._recover_missing_workflow_loras(remote_profile, missing_shas, client, run):
+                            if budget:
+                                budget.deadline = max(budget.deadline, time.monotonic() + 8.0)
+                            with self._timed(timing, "input_validation_retry"):
+                                invalid_inputs = input_validator(rendered.workflow) if callable(input_validator) else []
                     if invalid_inputs:
                         raise ComfyAPIError(
                             "云端工作流参数预检失败：" + "；".join(invalid_inputs),
@@ -207,7 +216,24 @@ class RemoteExecutionCoordinator:
                         run.request_json["submission_attempted"] = True
                         self._update(run, GenerationRunState.PREPARING, "正在提交远端，请勿重复生成", run.progress)
                     with self._timed(timing, "submit"):
-                        run.remote_prompt_id = client.submit(rendered.workflow, run.client_id, requested_prompt_id)
+                        try:
+                            run.remote_prompt_id = client.submit(rendered.workflow, run.client_id, requested_prompt_id)
+                        except ComfyAPIError as submit_exc:
+                            # Error-driven LoRA fallback: if ComfyUI rejected the prompt due to a missing
+                            # library LoRA (e.g., optimistic submit before preheat finished or Colab restarted),
+                            # restore the missing LoRA(s) from Drive right here and retry submit once.
+                            workflow_shas = self._extract_library_lora_shas(rendered.workflow)
+                            if workflow_shas and self._has_missing_library_lora_error([str(submit_exc)]):
+                                if self._recover_missing_workflow_loras(remote_profile, workflow_shas, client, run):
+                                    if budget:
+                                        budget.deadline = max(budget.deadline, time.monotonic() + 8.0)
+                                    run.remote_prompt_id = client.submit(
+                                        rendered.workflow, run.client_id, str(uuid4())
+                                    )
+                                else:
+                                    raise
+                            else:
+                                raise
                     # Remote acceptance ends this budget; generation and downloads retain normal timeouts.
                     preparation_scope.close()
                     timing["prepare_total_ms"] = round((time.monotonic() - preparation_started) * 1000, 3)
@@ -298,6 +324,83 @@ class RemoteExecutionCoordinator:
             preparation_scope.close()
             self._active_client = None
             self._active_prompt_id = ""
+
+    @staticmethod
+    def _extract_library_lora_shas(workflow: dict) -> list[str]:
+        if not isinstance(workflow, dict):
+            return []
+        pattern = re.compile(r"^anima_library/([0-9a-f]{64})\.safetensors$")
+        found: list[str] = []
+        for node in workflow.values():
+            if not isinstance(node, dict):
+                continue
+            inputs = node.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            lora_name = inputs.get("lora_name")
+            if isinstance(lora_name, str):
+                match = pattern.fullmatch(lora_name.strip().replace("\\", "/"))
+                if match and match.group(1) not in found:
+                    found.append(match.group(1))
+        return found
+
+    @staticmethod
+    def _has_missing_library_lora_error(messages: list[str]) -> bool:
+        joined = " ".join(str(m) for m in messages).lower()
+        return ("anima_library/" in joined) or ("lora_name" in joined and ("not in list" in joined or "不存在" in joined or "未找到" in joined))
+
+    def _recover_missing_workflow_loras(
+        self,
+        remote_profile: RemoteProfile,
+        shas: list[str],
+        client: ComfyUIClient,
+        run: GenerationRun,
+    ) -> bool:
+        """Restore missing library LoRAs from Colab Drive on-demand inside the generation worker."""
+        if (
+            self.identity_database is None
+            or remote_profile.connection_type != "http"
+            or not remote_profile.http_base_url.startswith("https://")
+            or not shas
+        ):
+            return False
+        try:
+            from anima_prompt_studio_v3.runtime.lora_assets import LoraAssetClient
+            from anima_prompt_studio_v3.runtime.lora_library import LoraLibrary
+            from anima_prompt_studio_v3.runtime.workflow_catalog import WorkflowCatalog
+
+            self._update(run, GenerationRunState.PREPARING, f"正在云端恢复 {len(shas)} 个 LoRA…", 0.15)
+            catalog = WorkflowCatalog(self.identity_database)
+            library = LoraLibrary(self.identity_database)
+            asset_client = LoraAssetClient(catalog)
+
+            def _ensure_one(sha: str):
+                return asset_client.ensure(
+                    remote_profile.id,
+                    sha,
+                    lambda s=sha: library.local_path(s, verify_digest=False),
+                )
+
+            if len(shas) == 1:
+                _ensure_one(shas[0])
+            else:
+                with ThreadPoolExecutor(max_workers=min(3, len(shas))) as pool:
+                    for fut in [pool.submit(_ensure_one, s) for s in shas]:
+                        fut.result()
+
+            # Refresh ComfyUI object_info cache so LoraLoader sees newly restored file(s).
+            if hasattr(client, "_object_info_cache"):
+                client._object_info_cache = None
+            try:
+                catalog.inspect(remote_profile.id)
+                refreshed = self._cached_object_info(remote_profile)
+                if refreshed is not None and hasattr(client, "_object_info_cache"):
+                    client._object_info_cache = refreshed
+            except Exception:
+                pass
+            return True
+        except Exception:
+            return False
 
     def _cached_object_info(self, remote_profile: RemoteProfile) -> dict | None:
         """Reuse fresh workflow capability cache to skip redundant preflight round-trips."""

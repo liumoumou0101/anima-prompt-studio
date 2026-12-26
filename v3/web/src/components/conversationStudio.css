@@ -173,8 +173,8 @@
   backdrop-filter: blur(2px);
 }
 .conversation-llm-modal {
-  width: min(760px, 100%);
-  max-height: min(86dvh, 820px);
+  width: min(920px, 92vw);
+  max-height: min(88dvh, 1080px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-bright);
@@ -1299,8 +1299,8 @@
   animation: studioBackdropIn 150ms ease;
 }
 .studio-wide-modal {
-  width: min(1040px, 100%);
-  max-height: min(88dvh, 860px);
+  width: min(1480px, 94vw);
+  max-height: min(90dvh, 1180px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-bright);
@@ -1312,7 +1312,7 @@
   animation: studioModalIn 190ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .studio-review-modal {
-  width: min(1100px, 100%);
+  width: min(1560px, 94vw);
 }
 .studio-review-modal .conversation-review {
   margin: 0;
@@ -1368,8 +1368,8 @@
   font-size: 13px;
 }
 .studio-delta-modal {
-  width: min(940px, 100%);
-  height: min(84dvh, 780px);
+  width: min(1320px, 92vw);
+  height: min(86dvh, 1080px);
 }
 .studio-delta-modal__header-tools,
 .studio-delta-modal__footer-actions {

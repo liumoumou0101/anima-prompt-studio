@@ -149,3 +149,186 @@ it("keeps copied user workflows with lora_extension_supported ordered and isolat
   expect(await screen.findByRole("button",{name:"添加 2.9B 专用"})).toBeInTheDocument();
   expect(screen.queryByRole("button",{name:"添加 墨线"})).toBeNull();
 });
+
+it("filters by category tab including pose_r18, searches Chinese summary/tags, and shows weight hints on selected cards",async()=>{
+  const sliderAsset:LibraryLora={
+    ...asset,
+    id:sha,
+    sha256:sha,
+    name:"仰俯角滑块",
+    category:"slider",
+    summary:"控制低角仰拍与高角俯拍",
+    weight_hint:"-1.5 ~ +1.5（负=仰拍 正=俯拍）",
+    tags:["仰拍","俯拍"],
+    weight:0.8,
+  };
+  const r18Asset:LibraryLora={
+    ...asset,
+    id:other,
+    sha256:other,
+    name:"双腿缠腰姿势",
+    category:"pose_r18",
+    summary:"双腿紧锁缠腰互动体位",
+    weight_hint:"0.7 ~ 1.0",
+    tags:["R18","体位"],
+    weight:0.85,
+  };
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({root_path:"loras",items:[sliderAsset,r18Asset]}));
+  function PickerHarness(){
+    const [items,setItems]=useState<RequirementLora[]>([]);
+    return <MemoryRouter><LoraResources items={items} onChange={setItems} model="anima_turbo_v1_2b" family="anima" preparation={idlePreparation}/></MemoryRouter>;
+  }
+  render(<PickerHarness/>);
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  expect(await screen.findByRole("button",{name:"添加 仰俯角滑块"})).toBeInTheDocument();
+  expect(screen.getAllByText("控制低角仰拍与高角俯拍")[0]).toBeVisible();
+  fireEvent.click(screen.getByRole("tab",{name:/姿势\/R18/}));
+  expect(screen.getByRole("button",{name:"添加 双腿缠腰姿势"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"添加 仰俯角滑块"})).toBeNull();
+  fireEvent.click(screen.getByRole("tab",{name:/全部/}));
+  fireEvent.click(screen.getByRole("button",{name:"添加 仰俯角滑块"}));
+  expect(screen.getByText(/建议：-1\.5 ~ \+1\.5（负=仰拍 正=俯拍）/)).toBeVisible();
+});
+
+it("filters by subcategory, warns on same-conflict-group stacking, and supports keeping only latest or replacing similar",async()=>{
+  const styleA:LibraryLora={
+    ...asset,
+    id:sha,
+    sha256:sha,
+    name:"画师A风格",
+    category:"style",
+    subcategory:"画师风格",
+    conflict_group:"pose_scene",
+    summary:"日系清透厚涂",
+    weight:0.8,
+  };
+  const styleB:LibraryLora={
+    ...asset,
+    id:other,
+    sha256:other,
+    name:"画师B风格",
+    category:"style",
+    subcategory:"厚涂质感",
+    conflict_group:"pose_scene",
+    summary:"油画质感笔触",
+    weight:0.85,
+  };
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({root_path:"loras",items:[styleA,styleB]}));
+  function ConflictHarness(){
+    const [items,setItems]=useState<RequirementLora[]>([]);
+    return <MemoryRouter><LoraResources items={items} onChange={setItems} model="anima_turbo_v1_2b" family="anima" preparation={idlePreparation}/><output aria-label="已选结果">{JSON.stringify(items.filter(i=>i.enabled!==false).map(i=>i.sha256))}</output></MemoryRouter>;
+  }
+  render(<ConflictHarness/>);
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  expect(await screen.findByRole("button",{name:"添加 画师A风格"})).toBeInTheDocument();
+
+  // Filter by category then subcategory
+  fireEvent.click(screen.getByRole("tab",{name:/画风/}));
+  fireEvent.click(screen.getByRole("button",{name:/厚涂质感/}));
+  expect(screen.getByRole("button",{name:"添加 画师B风格"})).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"添加 画师A风格"})).toBeNull();
+
+  // Reset to all subcategories and add both style LoRAs
+  fireEvent.click(screen.getByRole("button",{name:"全部细分"}));
+  fireEvent.click(screen.getByRole("button",{name:"添加 画师A风格"}));
+  fireEvent.click(screen.getByRole("button",{name:"添加 画师B风格"}));
+  fireEvent.click(screen.getByRole("button",{name:"完成"}));
+
+  // Conflict warning appears with 1-click "仅留最新" (non-destructively disables earlier item)
+  expect(screen.getByText(/同时启用了 2 项.*画师A风格/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button",{name:"仅留最新"}));
+  expect(JSON.parse(screen.getByRole("status",{name:"已选结果"}).textContent!)).toEqual([other]);
+
+  // Remove disabled styleA, reopen picker, and use 1-click "替换" from preview pane
+  fireEvent.click(screen.getByRole("button",{name:"移除 画师A风格"}));
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  fireEvent.click((await screen.findAllByText("画师A风格"))[0]);
+  fireEvent.click(screen.getByRole("button",{name:/替换「画师B风格」/}));
+  expect(JSON.parse(screen.getByRole("status",{name:"已选结果"}).textContent!)).toEqual([sha]);
+});
+
+it("caches confirmed LoRAs and installed_inventory per remote so switching never re-syncs or locks generation",async()=>{
+  const syncCalls:string[][]=[];
+  const secondAsset:LibraryLora={...asset,id:other,sha256:other,name:"细线"};
+  vi.spyOn(globalThis,"fetch").mockImplementation(async(input,options)=>{
+    const url=String(input);
+    if(url.endsWith("/sync")){
+      const body=JSON.parse(String(options?.body));
+      syncCalls.push(body.sha256s);
+      return Response.json({
+        id:"job-inv",
+        state:"completed",
+        environment_signature:"sig-1",
+        installed_inventory:[sha,other],
+        results:body.sha256s.map((s:string)=>({sha256:s,cached:true,installed:true})),
+      });
+    }
+    return Response.json({root_path:"loras",items:[asset,secondAsset]});
+  });
+  function SwitchHarness(){
+    const [items,setItems]=useState<RequirementLora[]>([]);
+    const prep=useLoraPreparation("colab-fast",items);
+    return <MemoryRouter>
+      <LoraResources items={items} onChange={setItems} model="anima_turbo_v1_2b" family="anima" preparation={prep}/>
+      <output aria-label="阻塞状态">{String(prep.blocked)}</output>
+    </MemoryRouter>;
+  }
+  render(<SwitchHarness/>);
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  fireEvent.click(await screen.findByRole("button",{name:"添加 墨线"}));
+  // Never blocks while preparing
+  expect(screen.getByRole("status",{name:"阻塞状态"}).textContent).toBe("false");
+  await screen.findByText(/当前环境已就绪/);
+  expect(syncCalls).toEqual([[sha]]);
+
+  // Now switch to 细线 (already learned via installed_inventory) -> ZERO additional /sync calls!
+  fireEvent.click(screen.getByRole("button",{name:"添加 细线"}));
+  fireEvent.click(screen.getByRole("button",{name:"完成"}));
+  await screen.findByText(/当前环境已就绪/);
+  expect(syncCalls).toEqual([[sha]]);
+});
+
+it("shows turbo compatibility badges, hides avoid-turbo items when checked, warns on turbo, and displays auto-injected triggers",async()=>{
+  const avoidAsset:LibraryLora={
+    ...asset,
+    id:sha,
+    sha256:sha,
+    name:"画师Kanzarin",
+    category:"style",
+    turbo_compat:"avoid",
+    recommended_models:"Anima Aesthetic / Base（不适合 Turbo）",
+    trigger_words:["@k4nz4r1n"],
+  };
+  const goodAsset:LibraryLora={
+    ...asset,
+    id:other,
+    sha256:other,
+    name:"通用滑块",
+    category:"slider",
+    turbo_compat:"good",
+    recommended_models:"Anima 2B 全系（含 Turbo）",
+    trigger_words:[],
+  };
+  vi.spyOn(globalThis,"fetch").mockResolvedValue(Response.json({root_path:"loras",items:[avoidAsset,goodAsset]}));
+  function CompatHarness(){
+    const [items,setItems]=useState<RequirementLora[]>([]);
+    return <MemoryRouter><LoraResources items={items} onChange={setItems} model="anima_turbo_v1_2b" family="anima" preparation={idlePreparation}/></MemoryRouter>;
+  }
+  render(<CompatHarness/>);
+  fireEvent.click(screen.getByRole("button",{name:"从库中选择"}));
+  expect(await screen.findByRole("button",{name:"添加 画师Kanzarin"})).toBeInTheDocument();
+  expect(screen.getAllByText(/不适合 Turbo/).length).toBeGreaterThan(0);
+
+  // Filter out avoid-turbo items
+  fireEvent.click(screen.getByLabelText("隐藏不适合 Turbo"));
+  expect(screen.queryByRole("button",{name:"添加 画师Kanzarin"})).toBeNull();
+  expect(screen.getByRole("button",{name:"添加 通用滑块"})).toBeInTheDocument();
+
+  // Uncheck and add avoid-turbo LoRA on Turbo model -> triggers auto-inject preview & Turbo warning
+  fireEvent.click(screen.getByLabelText("隐藏不适合 Turbo"));
+  fireEvent.click(screen.getByRole("button",{name:"添加 画师Kanzarin"}));
+  fireEvent.click(screen.getByRole("button",{name:"完成"}));
+  expect(screen.getByLabelText("出图自动前置 LoRA 触发词")).toBeChecked();
+  expect(screen.getAllByText("@k4nz4r1n").length).toBeGreaterThan(0);
+  expect(screen.getByText(/当前底模为 Turbo.*画师Kanzarin.*不适合 Turbo/)).toBeVisible();
+});

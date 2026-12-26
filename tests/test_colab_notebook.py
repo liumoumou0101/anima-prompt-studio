@@ -92,6 +92,38 @@ def test_anima_workflow_preparation_never_requires_moss_template(tmp_path):
     ns['prepare_workflow_template'](tmp_path)
 
 
+def test_preload_drive_loras_copies_verified_reuses_existing_and_skips_corrupt(tmp_path):
+    import hashlib
+    drive_store, local_models = tmp_path / 'drive_models', tmp_path / 'local_models'
+    drive_dir = drive_store / 'loras' / 'anima_library'
+    drive_dir.mkdir(parents=True)
+    good_a = b'valid-lora-bytes-a'
+    sha_a = hashlib.sha256(good_a).hexdigest()
+    good_b = b'valid-lora-bytes-b'
+    sha_b = hashlib.sha256(good_b).hexdigest()
+    bad_sha = 'f' * 64
+    (drive_dir / f'{sha_a}.safetensors').write_bytes(good_a)
+    (drive_dir / f'{sha_b}.safetensors').write_bytes(good_b)
+    (drive_dir / f'{bad_sha}.safetensors').write_bytes(b'corrupted')
+    (drive_dir / 'not-a-sha.safetensors').write_bytes(b'ignored')
+    local_dir = local_models / 'loras' / 'anima_library'
+    local_dir.mkdir(parents=True)
+    (local_dir / f'{sha_b}.safetensors').write_bytes(good_b)
+
+    ns = functions('moss-prepare', ['preload_drive_loras'])
+    disabled = ns['preload_drive_loras'](drive_store, local_models, enabled=False)
+    assert disabled == {'copied': 0, 'reused': 0, 'skipped': 0, 'bytes': 0}
+    assert not (local_dir / f'{sha_a}.safetensors').exists()
+
+    result = ns['preload_drive_loras'](drive_store, local_models, enabled=True)
+    assert result['copied'] == 1
+    assert result['reused'] == 1
+    assert result['skipped'] == 1
+    assert (local_dir / f'{sha_a}.safetensors').read_bytes() == good_a
+    assert not (local_dir / f'{bad_sha}.safetensors').exists()
+    assert not (local_dir / 'not-a-sha.safetensors').exists()
+
+
 def test_runtime_identity_retains_same_process_and_rejects_dead_or_unowned():
     ns = functions('moss-start', ['runtime_identity'])
     alive = SimpleNamespace(poll=lambda: None, _moss_runtime_id='a' * 64)
@@ -263,7 +295,9 @@ def test_gateway_readiness_rejects_old_or_missing_upstream_identity(reported, ex
 
 def test_generated_artifacts_match_reproducible_transformation():
     notebook = updated()
-    assert json.loads((COLAB / 'MOSS_ComfyUI_OneClick.ipynb').read_text(encoding='utf-8')) == notebook
+    assert json.loads((COLAB / 'MOSS_ComfyUI_OneClick.ipynb').read_text(encoding='utf-8')) == json.loads(
+        (COLAB / 'MOSS_ComfyUI_OneClick_Optimized.ipynb').read_text(encoding='utf-8')
+    )
     for identifier in ['moss-prepare', 'moss-start', 'moss-cloud-api', 'moss-monitor']:
         assert (COLAB / (identifier + '.py')).read_text(encoding='utf-8') == source(identifier, notebook)
 

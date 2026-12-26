@@ -61,6 +61,39 @@ class LoraAssetClient:
     def status(self, remote_id, sha256):
         return Context().run(self._operate, remote_id, sha256, None, None, False)
 
+    def list_installed(self, remote_id) -> set[str] | None:
+        """Fetch lightweight inventory of all LoRAs currently installed on remote local SSD."""
+        return Context().run(self._list_installed, remote_id)
+
+    def _list_installed(self, remote_id) -> set[str] | None:
+        remote = self.manager.remote(remote_id)
+        if remote.connection_type != 'http' or not remote.http_base_url.startswith('https://'):
+            return None
+        if not remote.enabled or not remote.connection_ready:
+            return None
+        connection = connection_factory(remote)
+        client = None
+        response = None
+        try:
+            connection.open(RemoteCredentials())
+            client = client_for_connection(connection, identity_database=self.manager.database, timeout=(4, 8))
+            response = client._request('get', client.base_url + '/_moss/loras', headers={}, timeout=(4, 8))
+            if response.status_code != 200:
+                return None
+            payload = response.json()
+            raw = payload.get('installed') if isinstance(payload, dict) else None
+            if not isinstance(raw, list):
+                return None
+            return {s for s in raw if isinstance(s, str) and re.fullmatch(r'[0-9a-f]{64}', s)}
+        except Exception:
+            return None
+        finally:
+            if response is not None:
+                response.close()
+            if client is not None:
+                client.session.close()
+            connection.close()
+
     def ensure(self, remote_id, sha256, local_path, progress=None, *, expected_signature=None):
         return Context().run(self._operate, remote_id, sha256, local_path, progress, True, expected_signature)
 

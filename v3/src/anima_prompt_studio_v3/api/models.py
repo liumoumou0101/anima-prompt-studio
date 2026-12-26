@@ -218,6 +218,7 @@ class WorkbenchGenerationSettings(ApiModel):
     scheduler: str | None = Field(default="normal", min_length=1, max_length=100)
     seed: Seed = -1
     batch_size: int = Field(default=1, ge=1, le=100)
+    auto_inject_lora_triggers: bool = True
     remote_profile_id: str | None = Field(default=None, max_length=200)
     workflow_profile_id: str | None = Field(default=None, max_length=200)
 
@@ -441,6 +442,7 @@ class GenerationBridgeSettings(ApiModel):
     scheduler: str | None = Field(default=None, min_length=1, max_length=100)
     seed: Seed = -1
     batch_size: int = Field(default=1, ge=1, le=100)
+    auto_inject_lora_triggers: bool = True
 
 
 class GenerationBridgePreviewRequest(ApiModel):
@@ -455,7 +457,7 @@ class GenerationBridgePreviewRequest(ApiModel):
 class SubmissionLora(ApiModel, LoRAStackFields):
     logical_id: str = Field(min_length=1, max_length=200)
     file_name: str = Field(min_length=1, max_length=1000)
-    weight: float = Field(default=0.8, ge=-2, le=2, allow_inf_nan=False)
+    weight: float = Field(default=0.8, ge=-6, le=6, allow_inf_nan=False)
     trigger_words: list[str] = Field(default_factory=list, max_length=32)
 
 

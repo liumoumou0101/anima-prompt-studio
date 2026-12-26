@@ -32,6 +32,7 @@ class GenerationSettings(BaseModel):
     scheduler: str | None = Field(default=None, min_length=1, max_length=100)
     seed: int = Field(default=-1, ge=-1)
     batch_size: int = Field(default=1, ge=1, le=100)
+    auto_inject_lora_triggers: bool = True
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class CandidateToPromptJobAdapter:
         bridge = {
             "workflow_parameter_overrides": settings.workflow_parameter_overrides,
             "parameter_schema": settings.parameter_schema,
+            "auto_inject_lora_triggers": settings.auto_inject_lora_triggers,
             "schema": BRIDGE_SCHEMA,
             "candidate": candidate.model_dump(mode="json"),
             "intent": intent.model_dump(mode="json"),
@@ -169,6 +171,7 @@ class CandidateToPromptJobAdapter:
             integration_metadata={
                 "workflow_parameter_overrides": settings.workflow_parameter_overrides,
                 "parameter_schema": settings.parameter_schema,
+                "auto_inject_lora_triggers": settings.auto_inject_lora_triggers,
                 "schema": BRIDGE_SCHEMA,
                 "origin": "direct_prompt",
                 "model_profile": model.id,

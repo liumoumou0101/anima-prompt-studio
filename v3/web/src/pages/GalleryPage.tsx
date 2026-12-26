@@ -12,7 +12,18 @@ import {useGallerySelection} from "../lib/useGallerySelection";
 import {useBodyScrollLock} from "../lib/useBodyScrollLock";
 import type {MouseEvent} from "react";
 import {apiRequest, ApiClientError} from "../lib/api";
-import {createLoraPresetFromGallery} from "../lib/loraLibrary";
+import "../components/loraLibrary.css";
+import {
+  createLoraPresetFromGallery,
+  getLorasFromGalleryAsset,
+  libraryPath,
+  loraCategories,
+  loraSearchText,
+  normalizeLoraCategory,
+  updateLibraryLora,
+  type LibraryListing,
+  type LibraryLora,
+} from "../lib/loraLibrary";
 import {getGallerySnapshot, loadGallery, patchGallerySnapshot, subscribeGallery} from "../lib/galleryStore";
 import type {GalleryAsset, GalleryProcessJob, GalleryResponse, GalleryTrashAsset, GalleryTrashResponse} from "../lib/types";
 import {EmptyState, ErrorState, LoadingState} from "../components/States";
@@ -47,6 +58,7 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [active, setActive] = useState<GalleryAsset | null>(null);
   const [activeTrash, setActiveTrash] = useState<GalleryTrashAsset | null>(null);
+  const [coverTargetAsset, setCoverTargetAsset] = useState<GalleryAsset | null>(null);
   const [preview, setPreview] = useState<{images: PreviewImage[]; index: number} | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
@@ -437,9 +449,10 @@ export function GalleryPage({enabled = false}: {enabled?: boolean}) {
     </div>
     {selection.box && createPortal(<div className="gallery-selection-box" aria-hidden="true" style={selection.box} />, document.body)}
     {(view === "trash" ? selectedTrash : selectedAssets).length > 0 && <Selection selectedCount={(view === "trash" ? selectedTrash : selectedAssets).length} isTrash={view === "trash"} processing={data.processing} busy={busy} canCompare={selectedAssets.length >= 2 && selectedAssets.length <= 4} onClear={() => {selection.clear(); selection.setSelecting(false);}} onKeep={() => void changeState(selectedAssets, "kept")} onReject={() => void changeState(selectedAssets, "rejected")} onTrash={() => void move(selectedAssets)} onRestore={() => void restore(selectedTrash)} onDelete={() => void deleteForever(selectedTrash)} onDeleteDirect={() => void deleteAssetsForever(selectedAssets)} onRegen={() => { setRegenCount(1); setProcessSelection({items: selectedAssets, operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog(selectedAssets)} onCompare={() => setCompareOpen(true)} />}
-    {active && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActive(null)} /><Detail asset={active} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} position={activeIndex} total={filtered.length} onPrevious={() => setActive(filtered[activeIndex - 1])} onNext={() => setActive(filtered[activeIndex + 1])} processing={data.processing} onClose={() => setActive(null)} onPreview={() => openPreview(active)} onCopy={copy} onReveal={reveal} onState={(state) => void changeState([active], state)} onRegen={() => { setRegenCount(1); setProcessSelection({items: [active], operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog([active])} onExtractLoraPreset={() => void extractLoraPreset(active)} onTrash={() => void move([active])} onDelete={() => void deleteAssetsForever([active])} /></div>}
+    {active && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActive(null)} /><Detail asset={active} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} position={activeIndex} total={filtered.length} onPrevious={() => setActive(filtered[activeIndex - 1])} onNext={() => setActive(filtered[activeIndex + 1])} processing={data.processing} onClose={() => setActive(null)} onPreview={() => openPreview(active)} onCopy={copy} onReveal={reveal} onState={(state) => void changeState([active], state)} onRegen={() => { setRegenCount(1); setProcessSelection({items: [active], operation: "regenerate"}); }} onUpscale={() => openUpscaleDialog([active])} onExtractLoraPreset={() => void extractLoraPreset(active)} onSetLoraCover={() => setCoverTargetAsset(active)} onTrash={() => void move([active])} onDelete={() => void deleteAssetsForever([active])} /></div>}
     {activeTrash && <div className="legacy-detail-layer"><div className="legacy-detail-backdrop" aria-hidden="true" onMouseDown={() => setActiveTrash(null)} /><TrashDetail asset={activeTrash} busy={busy} docked={dockedDetail} returnFocus={detailTrigger} onClose={() => setActiveTrash(null)} onRestore={() => void restore([activeTrash])} onDelete={() => void deleteForever([activeTrash])} /></div>}
     {processSelection && <ProcessDialog selection={processSelection} count={regenCount} busy={busy} processing={data.processing} upscaleMode={upscaleMode} refineDenoise={refineDenoise} onUpscaleMode={setUpscaleMode} onRefineDenoise={setRefineDenoise} onCount={setRegenCount} onCancel={() => setProcessSelection(null)} onSubmit={() => void submit(processSelection.items, processSelection.operation)} />}
+    {coverTargetAsset && <LoraCoverBindDialog asset={coverTargetAsset} onClose={() => setCoverTargetAsset(null)} onBound={(loraName) => { setNotice(`已将此图设为「${loraName}」的封面图。`); setCoverTargetAsset(null); }} />}
     {compareOpen && <GalleryCompare assets={selectedAssets} onClose={() => setCompareOpen(false)} />}
     {preview && <ImagePreview index={preview.index} onClose={() => setPreview(null)} images={preview.images} />}
   </>}</section>;
@@ -478,7 +491,7 @@ function useDetailFocus(onClose: () => void, docked: boolean, returnFocus?: {cur
     }
     closeRef.current?.focus({preventScroll: true});
     const handleKey = (event: KeyboardEvent) => {
-      if (document.querySelector(".yarl__root, .legacy-process-dialog, .gallery-compare-dialog")) return;
+      if (document.querySelector(".yarl__root, .legacy-process-dialog, .gallery-compare-dialog, .lora-cover-bind-modal")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         const more = panel?.querySelector<HTMLDetailsElement>(".gallery-detail-more[open]");
@@ -530,9 +543,9 @@ function Photo({asset, width, height, selected, active, onOpen, onPreview, onTog
 }
 
 function TrashGrid({items, selected, onOpen, onToggle}: {items: GalleryTrashAsset[]; selected: Set<string>; onOpen: (item: GalleryTrashAsset, event: MouseEvent) => void; onToggle: (path: string, event: MouseEvent) => void}) { return !items.length ? <EmptyState title="画廊回收站是空的" detail="移入回收站的图片会出现在这里。" /> : <div className="legacy-trash-grid">{items.map((item) => <article key={item.path} data-selection-path={item.path} className={`legacy-photo-card${selected.has(item.path) ? " is-selected" : ""}`}><button type="button" className="legacy-photo-open" onClick={event => onOpen(item, event)} aria-label={`查看 ${item.name}`}><img src={item.thumbnail_url} alt={item.name} loading="lazy" decoding="async" /></button><button type="button" className="legacy-selection-toggle" onClick={event => onToggle(item.path, event)} aria-pressed={selected.has(item.path)} aria-label={`${selected.has(item.path) ? "取消选择" : "选择"} ${item.name}`}>{selected.has(item.path) && <Check size={16} />}</button><span className="legacy-photo-name">{item.name}</span></article>)}</div>; }
-function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, onNext, processing, onClose, onPreview, onCopy, onReveal, onState, onRegen, onUpscale, onExtractLoraPreset, onTrash, onDelete}: {
+function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, onNext, processing, onClose, onPreview, onCopy, onReveal, onState, onRegen, onUpscale, onExtractLoraPreset, onSetLoraCover, onTrash, onDelete}: {
   asset: GalleryAsset; busy: boolean; docked: boolean; returnFocus: {current: HTMLElement | null}; position: number; total: number; onPrevious: () => void; onNext: () => void;
-  processing?: GalleryResponse["processing"]; onClose: () => void; onPreview: () => void; onCopy: (text: string, label: string) => Promise<void>; onReveal: (item: GalleryAsset) => Promise<void>; onState: (state: "" | "kept" | "rejected") => void; onRegen: () => void; onUpscale: () => void; onExtractLoraPreset: () => void; onTrash: () => void; onDelete: () => void;
+  processing?: GalleryResponse["processing"]; onClose: () => void; onPreview: () => void; onCopy: (text: string, label: string) => Promise<void>; onReveal: (item: GalleryAsset) => Promise<void>; onState: (state: "" | "kept" | "rejected") => void; onRegen: () => void; onUpscale: () => void; onExtractLoraPreset: () => void; onSetLoraCover: () => void; onTrash: () => void; onDelete: () => void;
 }) {
   const params = Object.entries(asset.generation_params || {}).filter(([key]) => !["width", "height"].includes(key));
   const comparisonPosition = artistComparisonPosition(asset);
@@ -558,6 +571,7 @@ function Detail({asset, busy, docked, returnFocus, position, total, onPrevious, 
         <GalleryReferenceButton key={asset.path} path={asset.path} disabled={busy} />
         <UpscaleButton busy={busy} processing={processing} onClick={onUpscale} />
         {asset.source !== "external" && <button type="button" disabled={busy} onClick={onExtractLoraPreset}><SlidersHorizontal size={15} />提取为 LoRA 套装</button>}
+        <button type="button" disabled={busy} onClick={onSetLoraCover}><Images size={15} />设为 LoRA 封面图</button>
         <button type="button" disabled={busy} aria-pressed={asset.state === "rejected"} onClick={() => onState(asset.state === "rejected" ? "" : "rejected")}><X size={15} />{asset.state === "rejected" ? "取消淘汰" : "淘汰"}</button>
         <button type="button" disabled={busy} onClick={() => void onReveal(asset)}><FolderOpen size={16} />在文件夹中显示</button>
         <button type="button" disabled={busy} className="is-danger" aria-label="移入回收站" onClick={onTrash}><Trash size={16} />移入画廊回收站</button>
@@ -634,3 +648,147 @@ function ProcessDialog({selection, count, busy, processing, upscaleMode, refineD
       <input aria-label="重绘幅度" type="range" min="0.15" max="0.70" step="0.05" value={refineDenoise} onChange={(e) => onRefineDenoise(Number(e.target.value))} />
     </div>}
   </div>}<footer><button ref={cancelRef} type="button" onClick={onCancel}>取消</button><button type="button" className="is-primary" disabled={busy} onClick={onSubmit}>{busy ? "正在加入…" : "加入队列"}</button></footer></section></div>, document.body); }
+
+function LoraCoverBindDialog({asset, onClose, onBound}: {asset: GalleryAsset; onClose: () => void; onBound: (loraName: string) => void}) {
+  const [library, setLibrary] = useState<LibraryLora[]>([]);
+  const [usedLoras, setUsedLoras] = useState<LibraryLora[]>([]);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [savingSha, setSavingSha] = useState("");
+  const [dialogError, setDialogError] = useState("");
+  useBodyScrollLock();
+
+  useEffect(() => {
+    let canceled = false;
+    setLoading(true);
+    setDialogError("");
+    Promise.all([
+      apiRequest<LibraryListing>(libraryPath),
+      getLorasFromGalleryAsset(asset.path).catch(() => ({sha256s: [] as string[], items: [] as LibraryLora[]})),
+    ])
+      .then(([listing, fromGallery]) => {
+        if (canceled) return;
+        setLibrary(listing.items || []);
+        setUsedLoras(fromGallery.items || []);
+      })
+      .catch((caught) => {
+        if (!canceled) setDialogError(caught instanceof Error ? caught.message : "读取 LoRA 库失败");
+      })
+      .finally(() => {
+        if (!canceled) setLoading(false);
+      });
+    return () => { canceled = true; };
+  }, [asset.path]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const coverRef = `gallery:${asset.path}`;
+  const usedShas = useMemo(() => new Set(usedLoras.map((item) => item.sha256)), [usedLoras]);
+  const filteredLibrary = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return library.filter((item) => !usedShas.has(item.sha256) && (!q || loraSearchText(item).includes(q)));
+  }, [library, usedShas, query]);
+
+  async function bindCover(lora: LibraryLora) {
+    setSavingSha(lora.sha256);
+    setDialogError("");
+    try {
+      await updateLibraryLora(lora.sha256, {cover_image: coverRef});
+      onBound(lora.name);
+    } catch (caught) {
+      setDialogError(caught instanceof Error ? caught.message : "设置封面图失败");
+      setSavingSha("");
+    }
+  }
+
+  return createPortal(
+    <div className="lora-picker-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="lora-cover-bind-modal" role="dialog" aria-modal="true" aria-label="设为 LoRA 封面图">
+        <header className="lora-picker-modal__header">
+          <div>
+            <h3>设为 LoRA 封面图</h3>
+            <small>{asset.name}</small>
+          </div>
+          <button type="button" onClick={onClose}>关闭</button>
+        </header>
+        <div className="lora-cover-bind-modal__body">
+          <div style={{display: "flex", gap: "12px", alignItems: "center"}}>
+            <img src={asset.thumbnail_url} alt={asset.name} style={{width: 68, height: 68, objectFit: "cover", borderRadius: 8, border: "1px solid var(--line)", flexShrink: 0}} />
+            <input
+              type="search"
+              aria-label="搜索目标 LoRA"
+              placeholder="搜索 LoRA 名称、子分组、用途说明或触发词…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              style={{flex: 1, minHeight: 36, padding: "6px 10px", border: "1px solid var(--line-bright)", borderRadius: 6, background: "var(--input-bg)", color: "var(--text)"}}
+            />
+          </div>
+          {dialogError && <p role="alert" style={{margin: 0, color: "var(--danger)", fontSize: 13}}>{dialogError}</p>}
+          {loading ? (
+            <p className="lora-picker-empty">正在读取 LoRA 库…</p>
+          ) : (
+            <>
+              {usedLoras.length > 0 && (
+                <section style={{display: "grid", gap: 6}}>
+                  <strong style={{fontSize: 12.5, color: "var(--accent)"}}>本图用到的 LoRA（{usedLoras.length}）</strong>
+                  <div className="lora-cover-bind-list">
+                    {usedLoras.map((lora) => {
+                      const already = lora.cover_image === coverRef;
+                      return (
+                        <div key={lora.sha256} className="lora-cover-bind-row">
+                          <div style={{minWidth: 0}}>
+                            <strong>{lora.name}</strong>{" "}
+                            <span className="lora-cat-badge">{loraCategories[normalizeLoraCategory(lora.category)]}{lora.subcategory ? ` · ${lora.subcategory}` : ""}</span>
+                            {lora.summary && <p style={{margin: "3px 0 0", fontSize: 12, color: "var(--muted)"}}>{lora.summary}</p>}
+                          </div>
+                          <button type="button" disabled={Boolean(savingSha) || already} onClick={() => void bindCover(lora)}>
+                            {savingSha === lora.sha256 ? "保存中…" : already ? "当前封面" : "设为封面"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+              <section style={{display: "grid", gap: 6}}>
+                <strong style={{fontSize: 12.5, color: "var(--muted)"}}>
+                  {usedLoras.length > 0 ? "其他 LoRA" : "选择目标 LoRA"}（匹配 {filteredLibrary.length} 项）
+                </strong>
+                <div className="lora-cover-bind-list">
+                  {filteredLibrary.slice(0, 80).map((lora) => {
+                    const already = lora.cover_image === coverRef;
+                    return (
+                      <div key={lora.sha256} className="lora-cover-bind-row">
+                        <div style={{minWidth: 0}}>
+                          <strong>{lora.name}</strong>{" "}
+                          <span className="lora-cat-badge">{loraCategories[normalizeLoraCategory(lora.category)]}{lora.subcategory ? ` · ${lora.subcategory}` : ""}</span>
+                          {lora.summary && <p style={{margin: "3px 0 0", fontSize: 12, color: "var(--muted)"}}>{lora.summary}</p>}
+                        </div>
+                        <button type="button" disabled={Boolean(savingSha) || already} onClick={() => void bindCover(lora)}>
+                          {savingSha === lora.sha256 ? "保存中…" : already ? "当前封面" : "设为封面"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {filteredLibrary.length === 0 && <p className="lora-picker-empty">没有匹配的 LoRA。</p>}
+                  {filteredLibrary.length > 80 && <p className="lora-inline-hint">仅展示前 80 项，请输入关键词进一步筛选。</p>}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+      </section>
+    </div>,
+    document.body,
+  );
+}

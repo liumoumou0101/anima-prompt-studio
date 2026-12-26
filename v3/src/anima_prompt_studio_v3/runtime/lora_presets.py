@@ -25,8 +25,8 @@ class LoraPresetEntry(BaseModel):
     logical_id: str = Field(min_length=1, max_length=200)
     sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     file_name: str = Field(default="", max_length=1000)
-    weight: float = Field(default=1.0, ge=-2.0, le=2.0)
-    clip_weight: float | None = Field(default=None, ge=-2.0, le=2.0)
+    weight: float = Field(default=1.0, ge=-6.0, le=6.0)
+    clip_weight: float | None = Field(default=None, ge=-6.0, le=6.0)
     enabled: bool = True
     trigger_words: list[str] = Field(default_factory=list, max_length=32)
 
@@ -104,13 +104,13 @@ def extract_loras_from_workflow(
             continue
         raw_strength = inputs.get("strength_model", 1.0)
         try:
-            weight = max(-2.0, min(2.0, float(raw_strength)))
+            weight = max(-6.0, min(6.0, float(raw_strength)))
         except (TypeError, ValueError):
             weight = 1.0
         clip_weight = None
         if class_type == "LoraLoader" and "strength_clip" in inputs:
             try:
-                parsed_clip = max(-2.0, min(2.0, float(inputs["strength_clip"])))
+                parsed_clip = max(-6.0, min(6.0, float(inputs["strength_clip"])))
                 if abs(parsed_clip - weight) > 1e-6:
                     clip_weight = parsed_clip
             except (TypeError, ValueError):

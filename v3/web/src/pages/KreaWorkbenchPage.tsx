@@ -564,7 +564,6 @@ export function KreaWorkbenchPage({
     setGenerationBusy(true);
     setError("");
     try {
-      if (loraPrep.state !== "idle") await loraPrep.verifyCurrent();
       const saved = workspace ? await saveWorkspace(workspace, finalPositive) : null;
       if (!mounted.current) return;
       if (saved) setWorkspace(saved);

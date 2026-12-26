@@ -25,7 +25,7 @@ export function ReferenceRequirementsEditor({value, onChange}: {value: Requireme
     <h4>参考 LoRA</h4>
     {requirements.loras.map((item,index) => <section className="conversation-layer" key={index}>
       {(["logical_id","file_name"] as const).map(field => <label key={field}>{field === "logical_id" ? "资源标识" : "文件名"}<input value={item[field]} maxLength={field === "logical_id" ? 200 : 1000} onChange={event => onChange({...requirements,loras:requirements.loras.map((entry,i) => i === index ? {...entry,[field]:event.target.value} : entry)})} /></label>)}
-      <label>权重<input type="number" min={-2} max={2} step={0.05} value={item.weight} onChange={event => onChange({...requirements,loras:requirements.loras.map((entry,i) => i === index ? {...entry,weight:Number(event.target.value)} : entry)})} /></label>
+      <label>权重<input type="number" min={-6} max={6} step={0.05} value={item.weight} onChange={event => onChange({...requirements,loras:requirements.loras.map((entry,i) => i === index ? {...entry,weight:Number(event.target.value)} : entry)})} /></label>
       <label>触发词（每行一项）<textarea value={item.trigger_words.join("\n")} onChange={event => onChange({...requirements,loras:requirements.loras.map((entry,i) => i === index ? {...entry,trigger_words:event.target.value.split("\n")} : entry)})} /></label>
       <label><input type="checkbox" checked={item.required} onChange={event => onChange({...requirements,loras:requirements.loras.map((entry,i) => i === index ? {...entry,required:event.target.checked} : entry)})} />钉选时带入此 LoRA</label>
       <button onClick={() => onChange({...requirements,loras:requirements.loras.filter((_,i) => i !== index)})}>移除此 LoRA</button>
