@@ -1433,6 +1433,7 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         open={showExploreModal}
         family="anima"
         familyLabel="ANIMA"
+        scopeKey={record.id}
         initialSourceText={local.delta}
         currentPositive={local.positive}
         currentNegative={local.negative}
@@ -1441,6 +1442,26 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         animaContext={((): AnimaExplorationContext => {
           const layers = local.requirements.layers;
           const locked_layers = (Object.keys(layers) as Array<keyof typeof layers>).filter(k => layers[k].locked);
+          const hasLivePositive = Boolean(local.positive.trim());
+          const hasLiveNegative = Boolean(local.negative.trim());
+          const missingFixedSet = new Set(missingFixedTags);
+          const keepLiveTags = (tags: string[], isArtist = false) => {
+            if (!hasLivePositive || !tags.length) return tags;
+            return tags.filter((tag) => {
+              const cleaned = tag.trim();
+              if (!cleaned) return false;
+              const formatted = isArtist ? (cleaned.startsWith("@") ? cleaned : `@${cleaned}`) : cleaned;
+              return missingIdentityTags(local.positive, [formatted.replace(/[()]/g, "\\$&")]).length === 0;
+            });
+          };
+          const presetPositive = layers.style.artist_preset?.positive || "";
+          const presetNegative = layers.style.artist_preset?.negative || "";
+          const livePresetPositive = !hasLivePositive || !presetPositive.trim() || local.positive.includes(presetPositive.trim())
+            ? presetPositive
+            : "";
+          const livePresetNegative = !hasLiveNegative || !presetNegative.trim() || local.negative.includes(presetNegative.trim())
+            ? presetNegative
+            : "";
           const sceneParts = sceneFields
             .map(field => {
               const choice = sceneChoice(local.requirements, field);
@@ -1460,23 +1481,27 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
             ...(layers.exclusions.global || []),
             ...(layers.exclusions.scoped || []).map(item => `${item.target ? `${item.target}:` : ""}${item.concept}`),
           ].map(s => s.trim()).filter(Boolean);
+          const lowerPositive = local.positive.toLowerCase();
+          const lowerNegative = local.negative.toLowerCase();
           return {
             locked_layers,
-            character_tags: layers.subject.character_tags || [],
-            series_tags: layers.subject.series_tags || [],
-            general_tags: layers.subject.general_tags || [],
-            artist_tags: [...(layers.style.artists || []), ...(layers.style.manual_artist_tags || [])],
-            declared_identity_tags: fixedIdentityTags,
-            artist_preset_positive: layers.style.artist_preset?.positive || "",
-            artist_preset_negative: layers.style.artist_preset?.negative || "",
+            character_tags: keepLiveTags(layers.subject.character_tags || []),
+            series_tags: keepLiveTags(layers.subject.series_tags || []),
+            general_tags: keepLiveTags(layers.subject.general_tags || []),
+            artist_tags: keepLiveTags([...(layers.style.artists || []), ...(layers.style.manual_artist_tags || [])], true),
+            declared_identity_tags: hasLivePositive
+              ? fixedIdentityTags.filter(tag => !missingFixedSet.has(tag))
+              : fixedIdentityTags,
+            artist_preset_positive: livePresetPositive,
+            artist_preset_negative: livePresetNegative,
             fixed_fragments: (local.requirements.prompt_locks || [])
-              .filter(item => item.target === "positive" && item.text.trim())
+              .filter(item => item.target === "positive" && item.text.trim() && (!hasLivePositive || lowerPositive.includes(item.text.trim().toLowerCase())))
               .map(item => item.text.trim()),
             negative_fixed_fragments: (local.requirements.prompt_locks || [])
-              .filter(item => item.target === "negative" && item.text.trim())
+              .filter(item => item.target === "negative" && item.text.trim() && (!hasLiveNegative || lowerNegative.includes(item.text.trim().toLowerCase())))
               .map(item => item.text.trim()),
             exclusions_summary: exclusionParts.join("；"),
-            requirements_summary: summaryParts.join("；"),
+            requirements_summary: hasLivePositive ? "" : summaryParts.join("；"),
           };
         })()}
         allTargets={targets}
@@ -1695,7 +1720,34 @@ export function ConversationWorkbenchPage({modelProfiles, remoteEnabled = false}
         <fieldset disabled={Boolean(busy||pending||conflict)} className="studio-editor-fields">
           <div className="conversation-field-heading"><label htmlFor="conversation-positive">正向提示词</label><button className={`conversation-copy${copied==="positive"?" is-copied":""}`} aria-label="复制正向提示词" disabled={!local.positive} onClick={()=>void copyPrompt("positive")}>{copied==="positive"?<Check size={14} weight="bold" aria-hidden="true"/>:<Copy size={14} aria-hidden="true"/>}{copied==="positive"?"已复制":"复制"}</button></div>
           <textarea id="conversation-positive" className="conversation-prompt" rows={8} maxLength={20000} value={local.positive} placeholder="更新后的英文提示词显示在这里，也可以直接输入。" onChange={event=>{setCopied("");edit({positive:event.target.value});}} />
-          {local.positive.trim() && missingFixedTags.length>0 && <p className="studio-tag-status is-missing" title="直接生成按当前正文；更新提示词时仍选中的 tag 可能重新加入。若不再使用，请在“角色与画师”里取消选择。"><span className="studio-status-dot" aria-hidden="true" />正文未包含 {missingFixedTags.length} 个已选固定 tag</p>}
+          {local.positive.trim() && missingFixedTags.length>0 && <p className="studio-tag-status is-missing" title="直接生成按当前正文；更新提示词时仍选中的 tag 可能重新加入。若不再使用，可点击右侧按钮一键同步移除。"><span className="studio-status-dot" aria-hidden="true" />正文未包含 {missingFixedTags.length} 个已选固定 tag <button type="button" className="studio-ghost-btn" onClick={()=>{
+            const keepPresent = (tags: string[] | undefined, isArtist = false) =>
+              (tags || []).filter((tag) => {
+                const cleaned = tag.trim();
+                if (!cleaned) return false;
+                const formatted = isArtist ? (cleaned.startsWith("@") ? cleaned : `@${cleaned}`) : cleaned;
+                return missingIdentityTags(local.positive, [formatted.replace(/[()]/g, "\\$&")]).length === 0;
+              });
+            edit({
+              requirements: {
+                ...local.requirements,
+                layers: {
+                  ...local.requirements.layers,
+                  subject: {
+                    ...local.requirements.layers.subject,
+                    character_tags: keepPresent(local.requirements.layers.subject.character_tags),
+                    series_tags: keepPresent(local.requirements.layers.subject.series_tags),
+                    general_tags: keepPresent(local.requirements.layers.subject.general_tags),
+                  },
+                  style: {
+                    ...local.requirements.layers.style,
+                    artists: keepPresent(local.requirements.layers.style.artists, true),
+                    manual_artist_tags: keepPresent(local.requirements.layers.style.manual_artist_tags, true),
+                  },
+                },
+              },
+            });
+          }}>同步移出固定列表</button></p>}
           <details className="conversation-negative"><summary>负向提示词 <span className={`studio-mini-badge${local.negative.trim()?" is-filled":""}`}>{local.negative.trim()?"已填写":"未使用"}</span></summary>
             <div className="conversation-negative__body">
               <label htmlFor="conversation-negative" className="conversation-sr-only">负向提示词</label>

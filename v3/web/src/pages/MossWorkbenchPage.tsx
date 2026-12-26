@@ -583,6 +583,8 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
     setMjNotice(`已将「${activeMjPreset.label}」推荐排除词填入负向提示词。`);
   }
   async function assist() {
+    const activeSource = draft.outputEdited && draft.output.trim() ? draft.output : draft.source;
+    if (!activeSource.trim()) return;
     const ticket = ++revision.current;
     setToolsSection(undefined);
     setBusy(true);
@@ -593,7 +595,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
         {
           method: "POST",
           body: JSON.stringify({
-            source_text: draft.source,
+            source_text: activeSource,
             negative_prompt: draft.negative,
             mode: draft.mode,
             ...(draft.mode === "mj_film"
@@ -1202,7 +1204,7 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
               {parametersPending&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>确认生成参数</button>}
               {(!values.valid||!dimensionsValid)&&<button type="button" onClick={()=>{setToolsSection("parameters");setToolsOpen(true);}}>查看无效参数</button>}
               <button type="button" className="moss-assist" disabled={busy||generationBusy||draft.pending?.protocol==="intent-v1"||(!draft.source.trim()&&!output.trim())} onClick={()=>setExploreOpen(true)}>多方向探索</button>
-              <button type="button" className={`moss-assist${draft.mode!=="raw"&&!draft.adopted?" is-primary":""}`} disabled={busy||draft.mode==="raw"||!draft.source.trim()} onClick={()=>void assist()}>{busy?"正在获取建议…":"获取建议"}</button>
+              <button type="button" className={`moss-assist${draft.mode!=="raw"&&!draft.adopted?" is-primary":""}`} disabled={busy||draft.mode==="raw"||!(draft.outputEdited && draft.output.trim() ? draft.output : draft.source).trim()} onClick={()=>void assist()}>{busy?"正在获取建议…":"获取建议"}</button>
                         {draft.pending?.protocol === "intent-v1" ? (
             <button
               disabled={generationBusy}
@@ -1239,7 +1241,8 @@ function MossEditor({modelProfiles,remoteEnabled=false,sourceWorkspace}:MossProp
           open={exploreOpen}
           family="moss"
           familyLabel="MOSS"
-          initialSourceText={draft.source}
+          scopeKey={workspace?.id || "standalone"}
+          initialSourceText={draft.outputEdited && draft.output.trim() ? draft.output : draft.source}
           currentPositive={output}
           currentNegative={draft.negative}
           currentModelProfile={MODEL}

@@ -33,6 +33,7 @@ export interface DirectionExplorationModalProps {
   open: boolean;
   family: ExplorationFamily;
   familyLabel: string;
+  scopeKey?: string;
   initialSourceText: string;
   currentPositive: string;
   currentNegative: string;
@@ -82,6 +83,7 @@ export function DirectionExplorationModal({
   open,
   family,
   familyLabel,
+  scopeKey,
   initialSourceText,
   currentPositive,
   currentNegative,
@@ -103,9 +105,11 @@ export function DirectionExplorationModal({
   onAdopt,
   onAdoptAndRefine,
 }: DirectionExplorationModalProps) {
-  const initialCache = useMemo(() => loadExplorationCache(family), [family]);
+  const cacheScopeId = `${family}:${scopeKey?.trim() || ""}`;
+  const initialCache = useMemo(() => loadExplorationCache(family, scopeKey), [family, scopeKey]);
 
   const [seedText, setSeedText] = useState(initialCache?.seedText || initialSourceText);
+  const [cachedBasePositive, setCachedBasePositive] = useState(initialCache?.basePositive || "");
   const [axis, setAxis] = useState<ExplorationAxis>(initialCache?.axis || "auto");
   const [tone, setTone] = useState<ExplorationTone | null>(initialCache?.tone ?? null);
   const [directionHint, setDirectionHint] = useState(initialCache?.directionHint || "");
@@ -131,6 +135,8 @@ export function DirectionExplorationModal({
   const batchAbortRef = useRef<AbortController | null>(null);
   const activeRunIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const prevCacheScopeRef = useRef(cacheScopeId);
+  const seedDirtyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -141,34 +147,63 @@ export function DirectionExplorationModal({
     };
   }, []);
 
-  // Sync initial seedText when modal opens with no cached directions yet
+  // Reload isolated cache when switching workspace / model family
+  useEffect(() => {
+    if (prevCacheScopeRef.current === cacheScopeId) return;
+    prevCacheScopeRef.current = cacheScopeId;
+    seedDirtyRef.current = false;
+    const cached = loadExplorationCache(family, scopeKey);
+    setSeedText(cached?.seedText || initialSourceText);
+    setCachedBasePositive(cached?.basePositive || "");
+    setAxis(cached?.axis || "auto");
+    setTone(cached?.tone ?? null);
+    setDirectionHint(cached?.directionHint || "");
+    setCount(cached?.count || 3);
+    setDirections(cached?.directions || []);
+    setSelectedIds(cached?.selectedIds || []);
+    setStarredIds(cached?.starredIds || []);
+    setRunStates(cached?.runStates || {});
+    setExpandedPromptIds({});
+    setUseFastPreview(cached?.useFastPreview || false);
+    setUseDraftRes(cached?.useDraftRes || false);
+    setFilterMode("all");
+    setLightboxDirId(null);
+    setError("");
+  }, [cacheScopeId, family, scopeKey, initialSourceText]);
+
+  // Keep seedText synced with latest workbench prompt when no cached directions exist and user hasn't manually edited seedText
   useEffect(() => {
     if (open) {
-      if (directions.length === 0 && initialSourceText.trim()) {
+      if (directions.length === 0 && !seedDirtyRef.current) {
         setSeedText(initialSourceText);
       }
       setError("");
     }
   }, [open, initialSourceText, directions.length]);
 
-  // Persist exploration state per workbench family so closing modal never loses explored routes/images
+  // Persist exploration state per workbench family + workspace scope so closing modal never loses explored routes/images
   useEffect(() => {
     if (!directions.length) return;
-    saveExplorationCache(family, {
-      seedText,
-      axis,
-      tone,
-      directionHint,
-      count,
-      directions,
-      selectedIds,
-      starredIds,
-      runStates,
-      useFastPreview,
-      useDraftRes,
-      updatedAt: Date.now(),
-    });
-  }, [family, seedText, axis, tone, directionHint, count, directions, selectedIds, starredIds, runStates, useFastPreview, useDraftRes]);
+    saveExplorationCache(
+      family,
+      {
+        seedText,
+        basePositive: cachedBasePositive,
+        axis,
+        tone,
+        directionHint,
+        count,
+        directions,
+        selectedIds,
+        starredIds,
+        runStates,
+        useFastPreview,
+        useDraftRes,
+        updatedAt: Date.now(),
+      },
+      scopeKey,
+    );
+  }, [family, scopeKey, seedText, cachedBasePositive, axis, tone, directionHint, count, directions, selectedIds, starredIds, runStates, useFastPreview, useDraftRes]);
 
   const mergedTargets = useMemo(
     () => (extraTargets.length ? [...allTargets, ...extraTargets] : allTargets),
@@ -239,9 +274,16 @@ export function DirectionExplorationModal({
   if (!open) return null;
 
   const isMatrixView = viewMode === "matrix" || (viewMode === "auto" && directions.length >= 8);
+  const promptDrifted = Boolean(
+    directions.length > 0 &&
+      cachedBasePositive.trim() &&
+      currentPositive.trim() &&
+      cachedBasePositive.trim() !== currentPositive.trim(),
+  );
 
-  async function handleExplore() {
+  async function handleExplore(overrideSeedText?: string) {
     if (loading || batchRunning) return;
+    const effectiveSeed = overrideSeedText !== undefined ? overrideSeedText : seedText;
     const controller = new AbortController();
     exploreAbortRef.current = controller;
     setLoading(true);
@@ -251,13 +293,14 @@ export function DirectionExplorationModal({
     setRunStates({});
     setExpandedPromptIds({});
     setLightboxDirId(null);
+    setCachedBasePositive(currentPositive.trim());
 
     const basePayload = {
       family,
       axis,
       tone,
       direction_hint: directionHint.trim(),
-      source_text: seedText.trim(),
+      source_text: effectiveSeed.trim(),
       current_positive: currentPositive.trim(),
       current_negative: currentNegative.trim(),
       model_profile: currentModelProfile,
@@ -441,10 +484,11 @@ export function DirectionExplorationModal({
     setStarredIds([]);
     setRunStates({});
     setExpandedPromptIds({});
+    setCachedBasePositive("");
     setFilterMode("all");
     setLightboxDirId(null);
     setError("");
-    clearExplorationCache(family);
+    clearExplorationCache(family, scopeKey);
   }
 
   function updateDirectionPrompt(id: string, field: "positive" | "negative", value: string) {
@@ -834,7 +878,10 @@ export function DirectionExplorationModal({
               aria-label="本次探索的核心想法"
               placeholder="输入想探索的画面想法、修改方向或补充要求（留空则基于当前草稿发散）"
               value={seedText}
-              onChange={(e) => setSeedText(e.target.value)}
+              onChange={(e) => {
+                seedDirtyRef.current = true;
+                setSeedText(e.target.value);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
@@ -935,6 +982,36 @@ export function DirectionExplorationModal({
             </p>
           )}
         </section>
+
+        {promptDrifted && !loading && !batchRunning && (
+          <div className="explore-drift-banner" role="status">
+            <span>主界面提示词已更新，下方展示的是旧提示词的探索结果。</span>
+            <div className="explore-drift-actions">
+              <button
+                type="button"
+                className="explore-secondary-btn"
+                onClick={() => {
+                  seedDirtyRef.current = false;
+                  setSeedText(initialSourceText);
+                  handleClearBoard();
+                }}
+              >
+                清空旧结果
+              </button>
+              <button
+                type="button"
+                className="explore-primary-btn"
+                onClick={() => {
+                  seedDirtyRef.current = false;
+                  setSeedText(initialSourceText);
+                  void handleExplore(initialSourceText);
+                }}
+              >
+                按最新提示词重探 {count} 条
+              </button>
+            </div>
+          </div>
+        )}
 
         {planProgress && (
           <div className="explore-plan-progress" role="status">

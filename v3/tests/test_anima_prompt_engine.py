@@ -170,3 +170,21 @@ def test_deterministic_asset_protection_and_bold_rewrite_single_call(anima_clien
     assert "@sample artist" in proposal["positive"]
     assert "clear umbrella" in proposal["positive"]
     assert proposal["negative"] == "watermark"
+
+
+def test_bold_rewrite_without_delta_ignores_stale_layer_prose():
+    req = dump(Requirements.empty())
+    req["layers"]["subject"]["text"] = "旧的红裙少女描述"
+    req["layers"]["lighting"]["text"] = "旧的夕阳逆光"
+    messages = build_anima_messages(
+        mode="creative",
+        bold=True,
+        delta_text="",
+        current_prompt={"positive": "1girl, blue dress, starry night", "negative": ""},
+        requirements=req,
+        model_guidance=None,
+    )
+    user_content = messages[1]["content"]
+    assert "1girl, blue dress, starry night" in user_content
+    assert "旧的红裙少女描述" not in user_content
+    assert "旧的夕阳逆光" not in user_content

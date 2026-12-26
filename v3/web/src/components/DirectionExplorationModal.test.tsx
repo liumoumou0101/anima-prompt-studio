@@ -433,4 +433,94 @@ describe("DirectionExplorationModal", () => {
       timeout: 3000,
     });
   });
+
+  it("isolates cache by scopeKey and detects main prompt drift for one-click re-exploration", async () => {
+    const exploredPayloads: Array<{ source_text: string; current_positive: string }> = [];
+    apiRequestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/v3/workbench/explore-directions") {
+        const body = JSON.parse(String(init?.body || "{}"));
+        exploredPayloads.push({ source_text: body.source_text, current_positive: body.current_positive });
+        const suffix = exploredPayloads.length;
+        return {
+          exploration_id: `exp_sync_${suffix}`,
+          family: "anima",
+          axis: body.axis,
+          engine: "prompt_assistant_llm",
+          directions: [
+            {
+              id: `dir_${suffix}_1`,
+              title: `方案${suffix}`,
+              angle_tag: "视角",
+              summary: "概要",
+              contrast_point: "差异",
+              positive: `${body.current_positive}, variant_${suffix}`,
+              negative: "",
+              warnings: [],
+            },
+          ],
+        };
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    });
+
+    const baseProps = {
+      open: true,
+      family: "anima" as const,
+      familyLabel: "ANIMA",
+      currentNegative: "",
+      currentModelProfile: "anima_turbo_v1_2",
+      currentModelLabel: "ANIMA Turbo v1.2",
+      allTargets: ANIMA_TARGETS,
+      currentTarget: ANIMA_TARGETS[1],
+      preferredEnvironmentId: "colab-1",
+      baseSettings: { width: 896, height: 1152, steps: 10, cfg: 1 },
+      projectName: "ANIMA",
+      canGenerate: true,
+      onClose: () => {},
+      onAdopt: () => {},
+      onAdoptAndRefine: () => {},
+    };
+
+    const { rerender } = render(
+      <DirectionExplorationModal
+        {...baseProps}
+        scopeKey="ws-alpha"
+        initialSourceText="旧想法"
+        currentPositive="1girl, old prompt"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "生成 3 条方向方案" }));
+    expect(await screen.findByText(/#1 方案1/)).toBeTruthy();
+
+    // Editing main prompt in the same workspace triggers drift banner and one-click re-explore with new prompt
+    rerender(
+      <DirectionExplorationModal
+        {...baseProps}
+        scopeKey="ws-alpha"
+        initialSourceText="新想法"
+        currentPositive="1girl, manually edited prompt"
+      />,
+    );
+    expect(screen.getByText(/主界面提示词已更新/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "按最新提示词重探 3 条" }));
+    expect(await screen.findByText(/#1 方案2/)).toBeTruthy();
+    expect(exploredPayloads[1]).toEqual({
+      source_text: "新想法",
+      current_positive: "1girl, manually edited prompt",
+    });
+
+    // Switching to another workspace isolates cache and clears ws-alpha directions
+    rerender(
+      <DirectionExplorationModal
+        {...baseProps}
+        scopeKey="ws-beta"
+        initialSourceText="另一个会话想法"
+        currentPositive="1boy, cyber alley"
+      />,
+    );
+    expect(screen.queryByText(/#1 方案2/)).toBeNull();
+    expect(screen.getByLabelText("本次探索的核心想法")).toHaveValue("另一个会话想法");
+  });
 });

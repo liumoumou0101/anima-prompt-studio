@@ -253,9 +253,9 @@ def build_anima_messages(
         )
 
     # Only pass legacy layered requirement prose when starting from scratch or
-    # explicitly recompiling without a new delta; otherwise stale layer notes
-    # fight the live current prompt.
-    if not has_current_prompt or not delta_text.strip():
+    # explicitly recompiling without a new delta; never inject stale layer notes
+    # during bold_rewrite when a live current prompt already exists.
+    if not has_current_prompt or (not delta_text.strip() and not bold):
         req_notes = _format_optional_requirements(requirements)
         if req_notes:
             sections.append("Additional user notes / constraints:\n" + "\n".join(req_notes))

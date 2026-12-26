@@ -421,7 +421,8 @@ export function KreaWorkbenchPage({
   }
 
   async function assist() {
-    if (draft.mode === "raw" || !draft.source.trim() || assistBusy) return;
+    const activeSource = draft.outputEdited && draft.output.trim() ? draft.output : draft.source;
+    if (draft.mode === "raw" || !activeSource.trim() || assistBusy) return;
     const ticket = ++assistTicket.current;
     setAssistBusy(true);
     setError("");
@@ -429,7 +430,7 @@ export function KreaWorkbenchPage({
       const result = await apiRequest<KreaSuggestion>("/api/v3/krea/prompt-assist", {
         method: "POST",
         body: JSON.stringify({
-          source_text: draft.source,
+          source_text: activeSource,
           negative_prompt: draft.negative,
           mode: draft.mode,
           model_profile: draft.model,
@@ -1222,7 +1223,7 @@ export function KreaWorkbenchPage({
               <button
                 type="button"
                 className={`moss-assist${draft.mode !== "raw" && !draft.adopted ? " is-primary" : ""}`}
-                disabled={assistBusy || draft.mode === "raw" || !draft.source.trim()}
+                disabled={assistBusy || draft.mode === "raw" || !(draft.outputEdited && draft.output.trim() ? draft.output : draft.source).trim()}
                 onClick={() => void assist()}
               >
                 {assistBusy ? "正在获取建议…" : "获取建议"}
@@ -1263,7 +1264,8 @@ export function KreaWorkbenchPage({
           open={exploreOpen}
           family="krea"
           familyLabel="Krea 2"
-          initialSourceText={draft.source}
+          scopeKey={workspace?.id || "standalone"}
+          initialSourceText={draft.outputEdited && draft.output.trim() ? draft.output : draft.source}
           currentPositive={activeOutput}
           currentNegative={draft.negative}
           currentModelProfile={draft.model}

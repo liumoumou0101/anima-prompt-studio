@@ -74,3 +74,27 @@ it("reads natural prompt phrases asynchronously for review without automatically
   fireEvent.change(screen.getByLabelText("推荐依据标签"), {target: {value: "flower, scenery"}});
   expect(screen.getByLabelText("推荐依据标签")).toHaveValue("flower, scenery");
 });
+
+it("auto-syncs seed tags when main prompt changes unless manually overridden", async () => {
+  localStorage.setItem("anima-workbench-artist-ranking", "tag_fit");
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({items: [artist]})));
+  const {rerender} = render(
+    <MemoryRouter><ArtistRecommendations prompt="scenery, moonlight" selected={[]} disabled={false} onChange={vi.fn()} /></MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole("button", {name: "画师推荐（可选）"}));
+  expect(screen.getByLabelText("推荐依据标签")).toHaveValue("scenery, moonlight");
+
+  // Main prompt edited -> auto-syncs without manual click
+  rerender(
+    <MemoryRouter><ArtistRecommendations prompt="cyberpunk, neon_city, rain" selected={[]} disabled={false} onChange={vi.fn()} /></MemoryRouter>,
+  );
+  await waitFor(() => expect(screen.getByLabelText("推荐依据标签")).toHaveValue("cyberpunk, neon_city, rain"));
+
+  // Manual override in textarea is preserved when main prompt changes again
+  fireEvent.change(screen.getByLabelText("推荐依据标签"), {target: {value: "custom_tag"}});
+  rerender(
+    <MemoryRouter><ArtistRecommendations prompt="forest, sunlight" selected={[]} disabled={false} onChange={vi.fn()} /></MemoryRouter>,
+  );
+  expect(screen.getByLabelText("推荐依据标签")).toHaveValue("custom_tag");
+  expect(screen.getByText(/提示词已变化，推荐依据仍保留/)).toBeInTheDocument();
+});

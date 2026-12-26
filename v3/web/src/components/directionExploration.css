@@ -301,6 +301,28 @@
   padding: 4px 9px;
 }
 
+.explore-drift-banner {
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #fff8e6;
+  border: 1px solid #f0d799;
+  color: #7c4d00;
+  font-size: 12.5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.explore-drift-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .explore-error {
   margin: 8px 16px 0;
   padding: 7px 12px;

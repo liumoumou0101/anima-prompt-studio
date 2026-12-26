@@ -37,6 +37,7 @@ function ArtistPanel({prompt, selected, alreadySelected=[], disabled, onChange,o
   const [error, setError] = useState("");
   const touched = useRef(false);
   const queried = useRef(false);
+  const manualOverride = useRef(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -44,12 +45,24 @@ function ArtistPanel({prompt, selected, alreadySelected=[], disabled, onChange,o
       .then(value => {if (!controller.signal.aborted && !touched.current && artistRankings.some(item => item.id === value.ranking)) setRanking(value.ranking);}).catch(() => {});
     return () => {controller.abort(); request.current?.abort();};
   }, []);
+  useEffect(() => {
+    if (prompt === sourcePrompt || manualOverride.current) return;
+    request.current?.abort();
+    setBusy(false);
+    setReading(false);
+    setItems(null);
+    setError("");
+    setReadNote("");
+    setInput(artistSeeds(prompt).slice(0, 50).join(", "));
+    setSourcePrompt(prompt);
+  }, [prompt, sourcePrompt]);
   const tags = artistSeeds(input);
   const selectedNames=[...selected,...alreadySelected].filter((name,index,names)=>names.findIndex(other=>
     normalizeIdentityTags([other],true)[0]===normalizeIdentityTags([name],true)[0])===index);
   const valid = tags.length > 0 && tags.length <= 50 && tags.every(tag => tag.length <= 200);
   function invalidate(value: string) {request.current?.abort(); setBusy(false); setReading(false); setItems(null); setError(""); setReadNote(""); setInput(value);}
   async function readPromptTags() {
+    manualOverride.current = false;
     invalidate(input); queried.current = false;
     const controller = new AbortController(); request.current = controller;
     const snapshot = prompt; setReading(true);
@@ -86,7 +99,7 @@ function ArtistPanel({prompt, selected, alreadySelected=[], disabled, onChange,o
   }
   return <div id="conversation-artist-panel">
     <p className="conversation-muted">按本地标签共现数据推荐，不调用翻译模型或 LLM。排序反映题材关联，不是画质评分。</p>
-    <label>推荐依据标签<textarea rows={2} value={input} maxLength={10000} onChange={event => invalidate(event.target.value)} placeholder="例如 watercolor (medium), scenery, flower；用逗号分隔" /></label>
+    <label>推荐依据标签<textarea rows={2} value={input} maxLength={10000} onChange={event => {manualOverride.current = true; invalidate(event.target.value);}} placeholder="例如 watercolor (medium), scenery, flower；用逗号分隔" /></label>
     <div className="conversation-actions"><button disabled={reading} onClick={() => void readPromptTags()}>{reading ? "正在识别词库标签…" : "读取当前提示词标签"}</button><span>{tags.length} / 50 个标签</span></div>
     <p className="conversation-muted">读取按钮按本地词库的标准名与正式别名匹配短语，最多 50 个，不做语义推断；忽略画师和 LoRA 指令。识别结果可手动编辑，再刷新画师推荐。</p>
     {readNote && <p role="status">{readNote}</p>}

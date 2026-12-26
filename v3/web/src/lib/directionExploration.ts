@@ -372,6 +372,7 @@ export async function pollExplorationRun(
 
 export interface ExplorationCacheSnapshot {
   seedText: string;
+  basePositive?: string;
   axis: ExplorationAxis;
   tone?: ExplorationTone | null;
   directionHint?: string;
@@ -385,13 +386,14 @@ export interface ExplorationCacheSnapshot {
   updatedAt: number;
 }
 
-function cacheKey(family: ExplorationFamily): string {
-  return `v3_direction_exploration_cache:${family}`;
+function cacheKey(family: ExplorationFamily, scopeKey?: string): string {
+  const scope = scopeKey?.trim();
+  return scope ? `v3_direction_exploration_cache:${family}:${scope}` : `v3_direction_exploration_cache:${family}`;
 }
 
-export function loadExplorationCache(family: ExplorationFamily): ExplorationCacheSnapshot | null {
+export function loadExplorationCache(family: ExplorationFamily, scopeKey?: string): ExplorationCacheSnapshot | null {
   try {
-    const raw = localStorage.getItem(cacheKey(family));
+    const raw = localStorage.getItem(cacheKey(family, scopeKey));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ExplorationCacheSnapshot>;
     if (!parsed || !Array.isArray(parsed.directions)) return null;
@@ -414,6 +416,7 @@ export function loadExplorationCache(family: ExplorationFamily): ExplorationCach
         : null;
     return {
       seedText: typeof parsed.seedText === "string" ? parsed.seedText : "",
+      basePositive: typeof parsed.basePositive === "string" ? parsed.basePositive : undefined,
       axis: (parsed.axis as ExplorationAxis) || "auto",
       tone: parsedTone,
       directionHint: typeof parsed.directionHint === "string" ? parsed.directionHint : "",
@@ -431,22 +434,26 @@ export function loadExplorationCache(family: ExplorationFamily): ExplorationCach
   }
 }
 
-export function saveExplorationCache(family: ExplorationFamily, snapshot: ExplorationCacheSnapshot): void {
+export function saveExplorationCache(
+  family: ExplorationFamily,
+  snapshot: ExplorationCacheSnapshot,
+  scopeKey?: string,
+): void {
   try {
     const compact: ExplorationCacheSnapshot = {
       ...snapshot,
       directions: snapshot.directions.filter((d) => !d.pendingExpansion),
       updatedAt: Date.now(),
     };
-    localStorage.setItem(cacheKey(family), JSON.stringify(compact));
+    localStorage.setItem(cacheKey(family, scopeKey), JSON.stringify(compact));
   } catch {
     // Ignore storage quota errors gracefully.
   }
 }
 
-export function clearExplorationCache(family: ExplorationFamily): void {
+export function clearExplorationCache(family: ExplorationFamily, scopeKey?: string): void {
   try {
-    localStorage.removeItem(cacheKey(family));
+    localStorage.removeItem(cacheKey(family, scopeKey));
   } catch {
     // Ignore storage errors.
   }
