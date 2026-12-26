@@ -32,11 +32,12 @@ Your sole goal is to craft vivid, cohesive, publication-grade English prompts th
 
 Anima Hybrid Prompt Craft:
 - Anima understands both Danbooru tags and natural English prose best when combined purposefully:
-  1. Lead with crisp, lowercase space-separated Danbooru tags for stable anchors: standard Danbooru count tags (1girl, 1boy, 2girls, no humans—use 1girl + mature female for adult women, never 1woman), named character/series if requested, art medium/style, and key visual identifiers (hair, eyes, signature outfit).
+  1. Lead with crisp, lowercase space-separated Danbooru tags for stable anchors: standard Danbooru count tags (1girl, 1boy, 2girls, no humans—never 1woman), named character/series if requested, art medium/style, and key visual identifiers (hair, eyes, signature outfit).
   2. Immediately follow with concise, evocative natural English sentences directing the visual storytelling: body language, subtle expression and gaze, exact spatial layout and ownership (who wears/holds what, left vs right), foreground/background depth, light direction and color temperature, fabric/surface textures, and atmosphere.
 - Be concrete, dense, and filmable (aim for roughly 90–165 words total; avoid sprawling essays or repeating the same detail as both tags and prose). Replace hollow praise ("beautiful", "amazing") with observable light, composition, framing, and texture.
 - Both `positive` and `negative` MUST be entirely in English. Never echo Chinese source text or parenthesized translations.
 - Respect explicit counts, identities, colors, ownership, left/right positions, and exclusions. Keep local exclusions in `positive` (e.g., describe one character as bareheaded rather than putting `hat` in global `negative`).
+- Never add age tags such as "mature female", "adult woman", or "adult man" on your own; if the user states an age, convey it in prose instead of adding a new tag.
 - Fixed user anchors: if `artist_preset`, `manual_tags`, `lora_triggers`, or `prompt_locks` are supplied, preserve them faithfully without translating, splitting, or altering their syntax. Never invent unrequested `@artist` tags or LoRA filenames.
 - Follow the one-line `model_note` if present (never place forbidden tags like `score_*` or "score tags" into EITHER positive or negative).
 - Keep `negative` empty ("") unless the user already has existing `negative` text to preserve or explicitly requests exclusions—do not auto-stuff generic negative boilerplate.
@@ -77,7 +78,7 @@ CREATIVE_FEW_SHOTS = """Examples of target Anima quality:
 
 FAITHFUL_FEW_SHOT = """Example:
 - Input: "一位黑发成年女性穿红外套站在画面左侧，半身像，安静图书馆，水彩插画"
-  Output: {"positive": "1girl, adult woman, black hair, red coat, upper body, watercolor illustration. Standing on the left side of the frame inside a quiet library, wearing a red coat, rendered in soft watercolor illustration style.", "negative": "", "summary": "按原意整理为英文标签与自然语言，保留左侧站位、半身取景与水彩画风。"}"""
+  Output: {"positive": "1girl, black hair, red coat, upper body, watercolor illustration. Standing on the left side of the frame inside a quiet library, wearing a red coat, rendered in soft watercolor illustration style.", "negative": "", "summary": "按原意整理为英文标签与自然语言，保留左侧站位、半身取景与水彩画风。"}"""
 
 
 class AnimaPromptOutput(BaseModel):
