@@ -14,9 +14,11 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from ..core.anima_prompt_engine import (
     ANIMA_DIRECTOR_SYSTEM,
     AnimaPromptOutput,
+    audit_anima_prompt_conflicts,
     build_anima_messages,
     mentions_negative_edit,
     parse_anima_output,
+    sanitize_anima_tag_hygiene,
 )
 from ..core.manual_tags import declared_tags, normalize_tag
 from ..core.profiles import ModelProfileRegistry
@@ -326,6 +328,15 @@ class ConversationService:
             remaining_budget=remaining_budget,
         )
 
+        hygiene_warnings: list[str] = []
+        if "positive" not in exact_fields:
+            output.positive, hygiene_warnings = sanitize_anima_tag_hygiene(
+                output.positive,
+                requirements=canonical_requirements,
+                retired=output.retired,
+                model_guidance=guidance,
+            )
+
         # Keep existing requirements intact without forcing LLM ledger rewrites.
         merged = canonical
         if draft["requirements"] is None:
@@ -339,11 +350,24 @@ class ConversationService:
         if any(draft["compiled"][field] != literal for field, literal in exact_fields.items()):
             raise WorkbenchError("scene_design_conflict", "要求逐字保留的提示词与已选标签或画师串冲突，请核对固定内容。")
 
+        audit_warnings = audit_anima_prompt_conflicts(
+            draft["compiled"]["positive"],
+            requirements=canonical_requirements,
+            retired=output.retired,
+            model_guidance=guidance,
+        )
+
         prompt_changed = current_prompt is None or any(
             draft["compiled"][key] != current_prompt.get(key, "") for key in ("positive", "negative")
         )
         summary = output.summary.strip()
-        notes = list(dict.fromkeys([*(w for w in output.warnings if w.strip())]))[:20]
+        notes = list(
+            dict.fromkeys(
+                w.strip()
+                for w in [*output.warnings, *hygiene_warnings, *audit_warnings]
+                if isinstance(w, str) and w.strip()
+            )
+        )[:20]
         if summary and summary not in notes:
             notes.insert(0, summary)
 

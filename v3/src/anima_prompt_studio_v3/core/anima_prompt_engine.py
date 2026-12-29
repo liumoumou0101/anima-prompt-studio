@@ -1,20 +1,20 @@
 """Streamlined, visual-first Anima prompt engine.
 
-Replaces the 15k-character defensive compliance compiler and secondary review
-loop with a compact, art-director-oriented system prompt, targeted Anima
-few-shot examples, lightweight multi-turn context, and resilient JSON parsing.
-Deterministic asset protection (artist presets, manual tags, prompt locks) is
-handled locally in Python after generation.
+Combines a compact, non-duplicating Anima hybrid prompt specification (short
+Danbooru anchor tags + 2-3 concise English scene sentences) with pre-declared
+retired-term scrubbing and deterministic local hygiene/conflict auditing so
+iterative follow-up edits do not accumulate contradictory zombie prompts.
 """
 from __future__ import annotations
 
 import json
 import re
 from typing import Any, Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .manual_tags import declared_tags
+from .manual_tags import declared_tags, normalize_tag
 from .scene_design import declared_scene_choices
 
 CanonicalMode = Literal["creative", "faithful", "precise_edit"]
@@ -27,68 +27,89 @@ def canonical_mode(mode: str | None) -> CanonicalMode:
     return "creative"
 
 
-ANIMA_DIRECTOR_SYSTEM = """You are an expert visual director and Anima image-generation prompt craftsperson.
-Your sole goal is to craft vivid, cohesive, publication-grade English prompts that unlock Anima's full visual quality.
+ANIMA_DIRECTOR_SYSTEM = """You are an expert visual director and Anima (2B DiT + Qwen3-0.6B) prompt craftsperson.
+Craft crisp, high-adherence English prompts with ZERO repetition and ZERO conflicting leftovers.
 
-Anima Hybrid Prompt Craft:
-- Anima understands both Danbooru tags and natural English prose best when combined purposefully:
-  1. Lead with crisp, lowercase space-separated Danbooru tags for stable anchors: standard Danbooru count tags (1girl, 1boy, 2girls, no humans—never 1woman), named character/series if requested, art medium/style, and key visual identifiers (hair, eyes, signature outfit).
-  2. Immediately follow with concise, evocative natural English sentences directing the visual storytelling: body language, subtle expression and gaze, exact spatial layout and ownership (who wears/holds what, left vs right), foreground/background depth, light direction and color temperature, fabric/surface textures, and atmosphere.
-- Be concrete, dense, and filmable (aim for roughly 90–165 words total; avoid sprawling essays or repeating the same detail as both tags and prose). Replace hollow praise ("beautiful", "amazing") with observable light, composition, framing, and texture.
-- Both `positive` and `negative` MUST be entirely in English. Never echo Chinese source text or parenthesized translations.
-- Respect explicit counts, identities, colors, ownership, left/right positions, and exclusions. Keep local exclusions in `positive` (e.g., describe one character as bareheaded rather than putting `hat` in global `negative`).
-- Never add age tags such as "mature female", "adult woman", or "adult man" on your own; if the user states an age, convey it in prose instead of adding a new tag.
-- Fixed user anchors: if `artist_preset`, `manual_tags`, `lora_triggers`, or `prompt_locks` are supplied, preserve them faithfully without translating, splitting, or altering their syntax. Never invent unrequested `@artist` tags or LoRA filenames.
-- Follow the one-line `model_note` if present (never place forbidden tags like `score_*` or "score tags" into EITHER positive or negative).
-- Keep `negative` empty ("") unless the user already has existing `negative` text to preserve or explicitly requests exclusions—do not auto-stuff generic negative boilerplate.
+Anima Hybrid Prompt Craft (Strict 2-Part Split):
+1. Part 1 — Anchor Tags (comma-separated, lowercase with spaces, except `score_*` or exact LoRA triggers):
+   - Order: `@artist` / LoRA triggers, subject count (`1girl, solo` or `1girl, 1boy`, never `1woman`), character/series, rating if needed, fixed appearance/outfit, AT MOST ONE framing tag (`close-up` / `upper body` / `cowboy shot` / `full body`), AT MOST ONE camera-angle tag (`from above` / `from below` / `eye level`), and core pose/action tag.
+   - Keep tags lean. Do NOT dump 15 synonymous mood/lighting adjectives here.
+2. Part 2 — Scene Sentences (2–3 concise, concrete English sentences right after a period):
+   - Use prose ONLY for what tags cannot express: who does what to whom (interaction, hand placement, gaze), left/right spatial layout and attribute ownership, light direction/color temperature, and environment.
+   - ZERO DUPLICATION: Never re-describe hair color, eye color, outfit, or style tags already written in Part 1 as poetic prose.
+- Avoid photography-realism boilerplate (`DSLR, 8k, photorealistic`) and stacked SDXL brackets `((tag))`.
+- Both `positive` and `negative` MUST be 100% English with ASCII punctuation (`, `). Never echo Chinese text.
+- Never invent age tags (`mature female`, `adult woman`, `adult man`) or unrequested `@artist` / LoRA names.
+- Preserve supplied fixed anchors (`artist_preset`, `manual_tags`, `lora_triggers`, `prompt_locks`) verbatim.
+- Follow `Model:` length & variant notes (`score_*` forbidden on Aesthetic). Keep `negative` empty ("") unless existing negative must be preserved or exclusions are explicitly requested.
+
+Conflict-Free Editing & Physical Consistency:
+- Every scene must be physically coherent: at most ONE framing, ONE camera angle, ONE consistent time/lighting, and accurate headcount (`solo` NEVER with `2girls`/`1boy`).
+- Whenever `Current prompt` is provided and the user requests a change, FIRST list every superseded or contradicted old tag/phrase in `"retired"` (covering BOTH Part 1 tags and Part 2 prose), and scrub ALL of them completely from the new `positive` (new pose retires old pose; new time/weather retires old light; new place retires old setting; new crop retires incompatible framing; new headcount updates `solo`/`1girl`/`1boy`).
 
 Output Contract:
-Return ONLY a single valid JSON object (no Markdown fences or extra prose):
-{"positive": "complete English positive prompt", "negative": "complete English negative prompt or empty string", "summary": "一句简短中文说明本次设计或修改要点"}
+Return ONLY a single valid JSON object (no Markdown fences or commentary):
+{"retired": ["obsolete old tag or phrase removed by this edit, or empty list on fresh prompt"], "positive": "complete English positive prompt", "negative": "complete English negative prompt or empty string", "summary": "一句简短中文说明本次设计或修改要点"}
 """
 
 MODE_INSTRUCTIONS: dict[str, str] = {
     "creative": """Mode: CREATIVE DIRECTOR (导演扩写)
-Actively elevate the user's idea into a complete, visually striking Anima artwork—both on a fresh prompt and during follow-up iterations.
-- Faithfully keep the user's explicit subjects, identities, style, and constraints.
-- Wherever the user leaves visual dimensions open (or gives a mood/direction like "更有雨夜电影感"), thoughtfully design cinematic framing and camera perspective, natural pose and micro-expression, primary and rim lighting with color contrast, tactile clothing/hair/material details, and layered foreground/background atmosphere.
-- When revising an existing prompt, harmonize the whole scene so lighting, palette, and environment feel unified rather than patched together.""",
+- Fresh prompt: elevate the user's idea into a vivid, focused Anima prompt (lean tags + 2–3 non-repetitive sentences covering framing, pose/gaze, light direction, and setting).
+- Follow-up edit on `Current prompt`: first list all superseded old tags/phrases in `retired`, remove them from BOTH tags and prose, apply the new creative direction cleanly, and harmonize affected lighting/setting without padding.""",
 
     "faithful": """Mode: FAITHFUL TRANSLATION (忠实转译)
-Accurately translate and organize all explicit facts from the user's input and existing prompt into clean, idiomatic Anima English (concise Danbooru tags + clear natural prose where helpful for actions, ownership, and spatial relations).
-- Preserve every explicit detail, count, style, and exclusion accurately.
-- Do not invent unrequested lighting, poses, extra props, or style changes.""",
+Translate and organize all explicit facts into clean Anima English (lean tags + concise sentences only where needed for actions, ownership, or layout).
+- Do not invent unrequested lighting, poses, props, or style changes.
+- On edits, first list replaced old facts in `retired` and remove them cleanly from both tags and prose.""",
 
     "precise_edit": """Mode: PRECISE EDIT (精准微调)
-Treat the current prompt as the authoritative baseline and apply ONLY the user's requested changes plus their necessary visual consequences (e.g., changing standing to sitting removes stale standing descriptions; replacing midday with dusk updates midday sunlight).
-- Keep all unrelated subjects, wording, framing, lighting, style, and details intact.
-- If the user states that positive or negative stays unchanged, copy that field verbatim.""",
+Treat `Current prompt` as the authoritative baseline.
+- First list EVERY old tag and prose detail replaced or made impossible by the user's edit in `retired` (e.g. sitting retires standing; dusk retires midday sun; full body retires close-up crop), and scrub them from BOTH Part 1 and Part 2.
+- Apply ONLY the requested changes plus their necessary visual consequences; keep all unrelated subjects, framing, lighting, and style intact. Copy protected fields verbatim.""",
 
     "bold_rewrite": """Mode: BOLD REIMAGINE (灵感重构)
-Create a visibly distinct, inspiring artistic reinterpretation of the current scene for the user to compare.
-- Keep the core subjects, identities, counts, explicit exclusions, and fixed controls/presets.
-- Boldly reimagine camera angle, staging, visual hierarchy, light drama, color mood, and environmental storytelling so it feels like a fresh director's cut rather than a minor rewording.""",
+Create one visibly distinct artistic reinterpretation of `Current prompt` for side-by-side comparison.
+- Keep core subjects, identities, counts, explicit exclusions, and fixed anchors.
+- List discarded old framing, camera angle, pose, and lighting tokens in `retired`, then build a fresh, cohesive camera/staging/light design with zero leftover conflicting angles or lighting.""",
 }
 
-CREATIVE_FEW_SHOTS = """Examples of target Anima quality:
-- Input: "栗色长发女孩在雨夜便利店门口撑伞，清透动画电影感"
-  Output: {"positive": "1girl, solo, long chestnut hair, anime film aesthetic, clear transparent umbrella, rain, night, convenience store storefront. A young woman stands beneath the warm fluorescent glow of a convenience store awning on a rainy night, holding a clear vinyl umbrella tilted slightly over her shoulder. She wears an oversized cream knit cardigan over a dark pleated skirt, loose strands of hair framing her calm, slightly wistful expression as she glances off-frame toward the wet street. Cool blue rain streaks fall through the night air, while warm amber shop lights and soft cyan neon reflections shimmer across the rain-slicked asphalt. Medium three-quarter shot at eye level, shallow depth of field with luminous bokeh droplets on the umbrella canopy.", "negative": "", "summary": "构建雨夜便利店冷暖对比光影，补充透明雨伞、针织穿搭与中景景深氛围。"}
-- Input: "两位古风女侠在竹林石桥对峙，左边红衣持剑，右边白衣拿折扇，水墨淡彩"
-  Output: {"positive": "2girls, wuxia, ink wash painting, light watercolor tint, bamboo forest, stone bridge, misty atmosphere. On a weathered arched stone bridge veiled in drifting mountain mist, two martial heroines face each other in tense stillness. On the left, a sharp-eyed woman in flowing crimson robes grips an unsheathed longsword at her side, silk ribbons fluttering in the breeze; on the right, a composed woman in pale ivory robes holds a partially opened folding fan near her chest. Tall emerald bamboo stalks frame the foreground and fade into soft grey ink washes in the distance. Wide cinematic shot, crisp ink brushwork blended with translucent mineral pigments and dramatic negative space.", "negative": "", "summary": "保留左右红白衣与剑扇归属，以远景构图和留白水墨淡彩突出竹林石桥对峙张力。"}"""
+CREATIVE_FEW_SHOTS = """Examples:
+- Fresh: "栗色长发女孩在雨夜便利店门口撑伞，清透动画电影感"
+  Output: {"retired": [], "positive": "1girl, solo, long chestnut hair, cream knit cardigan, dark pleated skirt, clear umbrella, anime film aesthetic, cowboy shot. She stands beneath a glowing convenience store awning at night, tilting her transparent umbrella over one shoulder as she glances off-frame toward the wet street. Cool blue rain streaks fall through the air while warm amber shop light and cyan neon shimmer on the damp asphalt.", "negative": "", "summary": "构建雨夜便利店冷暖对比光影，前段定外貌穿搭与中景，后段两句交代撑伞动作与环境光。"}
+- Edit (Current: "1girl, solo, white sundress, standing, sunlit park, upper body. She smiles under bright midday sun on a grassy path." | Request: "改成雨夜室内窗边坐着，穿黑色风衣，全身")
+  Output: {"retired": ["white sundress", "standing", "sunlit park", "upper body", "bright midday sun", "grassy path"], "positive": "1girl, solo, black trench coat, sitting, rainy night, indoor window, full body. She sits beside a rain-streaked floor-to-ceiling window in a dim apartment, legs tucked loosely as she gazes out at the wet city lights. Cool blue streetlight glow cuts across the glass, casting soft reflections over the dark wooden floor.", "negative": "", "summary": "清除旧白裙、站姿、正午公园与半身裁切，重构为雨夜室内窗边坐姿全身构图。"}"""
 
 FAITHFUL_FEW_SHOT = """Example:
 - Input: "一位黑发成年女性穿红外套站在画面左侧，半身像，安静图书馆，水彩插画"
-  Output: {"positive": "1girl, black hair, red coat, upper body, watercolor illustration. Standing on the left side of the frame inside a quiet library, wearing a red coat, rendered in soft watercolor illustration style.", "negative": "", "summary": "按原意整理为英文标签与自然语言，保留左侧站位、半身取景与水彩画风。"}"""
+  Output: {"retired": [], "positive": "1girl, solo, black hair, red coat, upper body, watercolor illustration. She stands on the left side of the frame inside a quiet library lined with wooden bookshelves. Soft natural daylight settles evenly across the room.", "negative": "", "summary": "按原意整理为标签与短句，保留左侧站位、半身取景与水彩画风。"}"""
 
 
 class AnimaPromptOutput(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=False)
+    retired: list[str] = Field(default_factory=list, max_length=60)
     positive: str = Field(min_length=1, max_length=20_000)
     negative: str = Field(default="", max_length=20_000)
     summary: str = Field(default="", max_length=1_000)
     warnings: list[str] = Field(default_factory=list, max_length=20)
     conflicts: list[str] = Field(default_factory=list, max_length=10)
     layer_updates: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("retired", mode="before")
+    @classmethod
+    def clean_retired(cls, value: Any) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            if not isinstance(item, str):
+                continue
+            text = item.strip()
+            key = text.lower()
+            if text and key not in seen:
+                seen.add(key)
+                cleaned.append(text)
+        return cleaned[:60]
 
     @field_validator("positive")
     @classmethod
@@ -214,6 +235,15 @@ def _format_fixed_anchors(requirements: dict[str, Any] | None) -> list[str]:
     return anchors
 
 
+def _is_turbo_guidance(model_guidance: dict[str, Any] | None) -> bool:
+    if not model_guidance:
+        return False
+    variant = str(model_guidance.get("variant") or "").strip().lower()
+    neg_mode = str(model_guidance.get("negative_prompt_mode") or "").strip().lower()
+    display = str(model_guidance.get("display_name") or model_guidance.get("profile_id") or "").lower()
+    return variant == "turbo" or neg_mode == "disabled" or "turbo" in display
+
+
 def build_anima_messages(
     *,
     mode: str,
@@ -243,7 +273,14 @@ def build_anima_messages(
         note = model_guidance.get("notes") or ""
         avoid = model_guidance.get("avoid_adding") or []
         avoid_part = f" Never output {', '.join(avoid)} in either positive or negative." if avoid else ""
-        sections.append(f"Model: {display}. {note}{avoid_part}".strip())
+        if _is_turbo_guidance(model_guidance):
+            budget_part = (
+                " Target length: 45–85 words total (Turbo CFG=1 follows short, direct prompts best; "
+                "avoid flowery atmosphere filler; keep negative empty unless requested)."
+            )
+        else:
+            budget_part = " Target length: 65–115 words total (concrete, zero repetition between tags and prose)."
+        sections.append(f"Model: {display}. {note}{avoid_part}{budget_part}".strip())
 
     has_current_prompt = bool(current_prompt and (current_prompt.get("positive") or current_prompt.get("negative")))
     if has_current_prompt and current_prompt is not None:
@@ -289,3 +326,263 @@ def mentions_negative_edit(delta_text: str) -> bool:
         delta_text,
         re.IGNORECASE,
     ))
+
+
+# ---------------------------------------------------------------------------
+# Deterministic ANIMA prompt hygiene, retired-tag cleanup & conflict auditing
+# ---------------------------------------------------------------------------
+
+_MULTI_PERSON_RE = re.compile(
+    r"\b(?:[2-9]\d*\s*(?:girls|boys|people|women|men)|multiple\s+(?:girls|boys|people|others)|crowd|group)\b",
+    re.IGNORECASE,
+)
+_SCORE_TAG_RE = re.compile(r"^score[\s_]\d(?:[\s_]up)?$", re.IGNORECASE)
+
+_FRAMING_CLOSE_RE = re.compile(r"\b(?:extreme close-up|close-up|face focus|portrait)\b", re.IGNORECASE)
+_FRAMING_WIDE_RE = re.compile(r"\b(?:full body|wide shot|very wide shot|long shot|establishing shot)\b", re.IGNORECASE)
+
+_ANGLE_HIGH_RE = re.compile(r"\b(?:from above|high angle|high-angle|bird's-eye view|bird eye view|overhead shot)\b", re.IGNORECASE)
+_ANGLE_LOW_RE = re.compile(r"\b(?:from below|low angle|low-angle|worm's-eye view|worm eye view)\b", re.IGNORECASE)
+
+_TIME_NIGHT_RE = re.compile(r"\b(?:midnight|starry sky|moonlight|moonlit|rainy night|at night|nighttime)\b", re.IGNORECASE)
+_TIME_DAY_RE = re.compile(r"\b(?:midday sun|midday sunlight|noon sunlight|bright daylight|sunny afternoon|morning sun)\b", re.IGNORECASE)
+
+_SILHOUETTE_RE = re.compile(r"\b(?:silhouetted|silhouette)\b", re.IGNORECASE)
+_EYE_FOCUS_RE = re.compile(r"\b(?:eye focus|face focus|detailed eyes)\b", re.IGNORECASE)
+
+
+def _strip_emphasis_wrappers(token: str) -> str:
+    text = token.strip()
+    for _ in range(8):
+        m = re.fullmatch(r"\((.*?)(?::\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+))?\)|\[(.*)\]", text)
+        if not m:
+            break
+        text = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+    return text
+
+
+def _tag_key(token: str) -> str:
+    return normalize_tag(_strip_emphasis_wrappers(token))
+
+
+def _collect_protected_context(requirements: dict[str, Any] | None) -> tuple[list[str], set[str]]:
+    """Return (literal_blocks_to_mask, protected_tag_keys)."""
+    literals: list[str] = []
+    keys: set[str] = set()
+    if not requirements:
+        return literals, keys
+
+    for tag in declared_tags(requirements):
+        keys.add(_tag_key(tag))
+
+    preset = ((requirements.get("layers") or {}).get("style") or {}).get("artist_preset")
+    if isinstance(preset, dict):
+        pos_preset = (preset.get("positive") or "").strip()
+        if pos_preset:
+            literals.append(pos_preset)
+            for tok in re.split(r"[,\n]+", pos_preset):
+                if tok.strip():
+                    keys.add(_tag_key(tok))
+
+    for lora in requirements.get("loras") or []:
+        if not lora.get("enabled", True):
+            continue
+        for word in lora.get("trigger_words") or []:
+            w = str(word).strip()
+            if w:
+                keys.add(_tag_key(w))
+
+    for lock in requirements.get("prompt_locks") or []:
+        if lock.get("target") == "positive" and lock.get("text"):
+            txt = str(lock["text"]).strip()
+            if txt:
+                literals.append(txt)
+                keys.add(_tag_key(txt))
+
+    # Mask longer literal blocks first to avoid partial shadowing.
+    literals = sorted(set(literals), key=len, reverse=True)
+    return literals, keys
+
+
+def _split_tag_prefix_and_prose(text: str) -> tuple[str, str]:
+    """Split leading comma-separated tag section from trailing English prose.
+
+    A period not preceded by a digit (to preserve tokens like `v1.2`) followed
+    by whitespace or end-of-string marks the boundary between Part 1 and Part 2.
+    """
+    m = re.search(r"(?<!\d)\.(?:\s+|$)", text)
+    if not m:
+        return text, ""
+    head = text[: m.start()].strip()
+    tail = text[m.end() :].strip()
+    return head, tail
+
+
+def _clean_tag_block(
+    tag_block: str,
+    *,
+    retired_keys: set[str],
+    protected_keys: set[str],
+    forbid_score: bool,
+) -> tuple[str, list[str]]:
+    raw_tokens = [tok.strip() for tok in tag_block.split(",")]
+    seen: set[str] = set()
+    kept: list[str] = []
+    warnings: list[str] = []
+
+    for tok in raw_tokens:
+        if not tok:
+            continue
+        key = _tag_key(tok)
+        if not key:
+            continue
+        if key in seen:
+            continue
+        if forbid_score and _SCORE_TAG_RE.match(key) and key not in protected_keys:
+            continue
+        if key in retired_keys:
+            if key in protected_keys:
+                warnings.append(
+                    f"「{tok}」仍被左侧固定标签 / LoRA 触发词锁定，若要彻底移除请先取消勾选对应项。"
+                )
+            else:
+                continue
+        seen.add(key)
+        kept.append(tok)
+
+    # Auto-clean unambiguous headcount contradiction: `solo` alongside multi-person tags.
+    joined_keys = ", ".join(_tag_key(t) for t in kept)
+    has_1girl = any(_tag_key(t) == "1girl" for t in kept)
+    has_1boy = any(_tag_key(t) == "1boy" for t in kept)
+    is_multi = (has_1girl and has_1boy) or bool(_MULTI_PERSON_RE.search(joined_keys))
+    if is_multi and any(_tag_key(t) == "solo" for t in kept):
+        if "solo" in protected_keys:
+            warnings.append("提示词中同时存在多人标签与已锁定的 `solo`，请检查人数标签。")
+        else:
+            kept = [t for t in kept if _tag_key(t) != "solo"]
+
+    return ", ".join(kept), warnings
+
+
+def sanitize_anima_tag_hygiene(
+    positive: str,
+    *,
+    requirements: dict[str, Any] | None = None,
+    retired: list[str] | None = None,
+    model_guidance: dict[str, Any] | None = None,
+) -> tuple[str, list[str]]:
+    """Deterministically clean full-width punctuation, duplicate tags, leaked retired
+    tags, and unambiguous headcount conflicts without disturbing protected blocks.
+    """
+    text = (positive or "").strip()
+    if not text:
+        return "", []
+
+    literals, protected_keys = _collect_protected_context(requirements)
+    placeholders: list[tuple[str, str]] = []
+    masked = text
+    for lit in literals:
+        if lit in masked:
+            marker = f"__ANIMAPROT{uuid4().hex}__"
+            masked = masked.replace(lit, marker)
+            placeholders.append((marker, lit))
+
+    # Normalize stray full-width commas/semicolons/periods outside protected literals.
+    masked = re.sub(r"[，；]+", ", ", masked)
+    masked = masked.replace("。", ". ")
+    masked = re.sub(r"[ \t]+", " ", masked)
+
+    retired_keys = {_tag_key(item) for item in (retired or []) if item and item.strip()}
+    forbid_score = bool(
+        model_guidance
+        and any("score" in str(item).lower() for item in (model_guidance.get("avoid_adding") or []))
+    )
+
+    head, tail = _split_tag_prefix_and_prose(masked)
+    cleaned_head, warnings = _clean_tag_block(
+        head,
+        retired_keys=retired_keys,
+        protected_keys=protected_keys,
+        forbid_score=forbid_score,
+    )
+
+    if tail:
+        tail = re.sub(r"\s+,", ",", tail)
+        tail = re.sub(r",\s*,+", ", ", tail).strip()
+        rebuilt = f"{cleaned_head}. {tail}" if cleaned_head else tail
+    else:
+        rebuilt = cleaned_head
+
+    # Restore masked protected blocks.
+    for marker, lit in placeholders:
+        rebuilt = rebuilt.replace(marker, lit)
+
+    rebuilt = re.sub(r",\s*,+", ", ", rebuilt).strip(" ,")
+    return rebuilt, list(dict.fromkeys(warnings))
+
+
+def audit_anima_prompt_conflicts(
+    positive: str,
+    *,
+    requirements: dict[str, Any] | None = None,
+    retired: list[str] | None = None,
+    model_guidance: dict[str, Any] | None = None,
+) -> list[str]:
+    """Audit a final ANIMA positive prompt for lingering contradictions and
+    locked-anchor collisions; returns concise Chinese warnings (never raises).
+    """
+    text = (positive or "").strip()
+    if not text:
+        return []
+
+    warnings: list[str] = []
+    _, protected_keys = _collect_protected_context(requirements)
+    head, _ = _split_tag_prefix_and_prose(text)
+    present_tag_keys = {_tag_key(tok) for tok in re.split(r"[,\n]+", head) if tok.strip()}
+
+    # 1. Check if any retired term was resurrected by a fixed anchor/LoRA trigger.
+    for item in retired or []:
+        key = _tag_key(item)
+        if key and key in protected_keys and key in present_tag_keys:
+            warnings.append(
+                f"「{item.strip()}」仍被左侧固定标签 / LoRA 触发词锁定，若要彻底移除请先取消勾选对应项。"
+            )
+
+    # 2. Mutually exclusive framing / shot distance.
+    m_close = _FRAMING_CLOSE_RE.search(text)
+    m_wide = _FRAMING_WIDE_RE.search(text)
+    if m_close and m_wide:
+        warnings.append(
+            f"检测到冲突景别词（`{m_close.group(0)}` 与 `{m_wide.group(0)}` 同时存在），建议只保留一个景别。"
+        )
+
+    # 3. Mutually exclusive camera pitch angles.
+    m_high = _ANGLE_HIGH_RE.search(text)
+    m_low = _ANGLE_LOW_RE.search(text)
+    if m_high and m_low:
+        warnings.append(
+            f"检测到冲突机位视角（`{m_high.group(0)}` 与 `{m_low.group(0)}` 同时存在），建议只保留一个视角。"
+        )
+
+    # 4. Mutually exclusive time / lighting.
+    m_night = _TIME_NIGHT_RE.search(text)
+    m_day = _TIME_DAY_RE.search(text)
+    if m_night and m_day:
+        warnings.append(
+            f"检测到冲突时段/光照（`{m_night.group(0)}` 与 `{m_day.group(0)}` 同时存在），请核对是否残留旧光影。"
+        )
+
+    # 5. Silhouette vs explicit eye/face focus.
+    m_sil = _SILHOUETTE_RE.search(text)
+    m_eye = _EYE_FOCUS_RE.search(text)
+    if m_sil and m_eye:
+        warnings.append(
+            f"检测到剪影与细部特写冲突（`{m_sil.group(0)}` 与 `{m_eye.group(0)}`），可能导致光照或五官不稳定。"
+        )
+
+    # 6. Aesthetic score_* check.
+    if model_guidance and any("score" in str(x).lower() for x in (model_guidance.get("avoid_adding") or [])):
+        if re.search(r"\bscore_\d", text, re.IGNORECASE):
+            warnings.append("当前模型（Aesthetic）不建议使用 `score_*` 质量标签，请酌情移除。")
+
+    return list(dict.fromkeys(warnings))

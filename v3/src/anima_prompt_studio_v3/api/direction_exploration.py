@@ -15,6 +15,7 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ..core.anima_prompt_engine import audit_anima_prompt_conflicts, sanitize_anima_tag_hygiene
 from .krea import KREA_STYLE_RULES
 from .moss import LAYOUT_PRESET_RULES, PALETTE_PRESET_RULES, STYLE_PRESET_RULES, protected_quotes
 
@@ -256,8 +257,8 @@ def _positive_token_keys(text: str) -> set[str]:
 def _anima_rules(payload: DirectionExplorationBaseRequest) -> str:
     ctx = payload.anima_context
     parts = [
-        "Target family [ANIMA]: Produce ready-to-generate English prompts suitable for ANIMA / anime illustration diffusion models.",
-        "1. Write `positive` and `negative` STRICTLY in English (Danbooru-compatible tags and/or concise English descriptive phrases, ~40-90 words). ZERO Chinese characters may appear inside `positive` or `negative`.",
+        "Target family [ANIMA]: Produce ready-to-generate English prompts suitable for ANIMA (2B DiT + Qwen3-0.6B).",
+        "1. Write `positive` and `negative` STRICTLY in English (~45-85 words): lead with lean lowercase Danbooru anchor tags (count, character, @artist, appearance/outfit, at most ONE framing tag and ONE camera-angle tag, core action), then 1-2 concise English sentences for interaction, spatial layout, and light direction—ZERO duplication between tags and prose, NO `DSLR/8k/photorealistic`, NO Chinese characters or full-width punctuation.",
         "2. Write `title`, `angle_tag`, `summary`, `contrast_point`, and `warnings` in concise Simplified Chinese.",
         "3. Preserve the existing negative prompt verbatim unless a direction specifically needs a small compatible addition; never drop the user's existing negative prompt.",
     ]
@@ -337,12 +338,37 @@ def _anima_validate(
             if missing_neg:
                 negative = f"{negative}, {', '.join(missing_neg)}" if negative else ", ".join(missing_neg)
 
+    # Clean stray full-width commas, duplicate tags, and unambiguous headcount conflicts (`solo` + multi-person).
+    synthetic_req: dict | None = None
+    if ctx:
+        synthetic_req = {
+            "layers": {
+                "subject": {
+                    "character_tags": list(ctx.character_tags),
+                    "series_tags": list(ctx.series_tags),
+                    "general_tags": list(ctx.general_tags),
+                },
+                "style": {
+                    "artists": list(ctx.artist_tags),
+                    "artist_preset": (
+                        {"positive": ctx.artist_preset_positive, "negative": ctx.artist_preset_negative}
+                        if ctx.artist_preset_positive.strip()
+                        else None
+                    ),
+                },
+            },
+            "prompt_locks": [{"target": "positive", "text": f} for f in ctx.fixed_fragments if f.strip()],
+        }
+    positive, hygiene_warnings = sanitize_anima_tag_hygiene(positive, requirements=synthetic_req)
+    audit_warnings = audit_anima_prompt_conflicts(positive, requirements=synthetic_req)
+    merged_warnings = list(dict.fromkeys([*direction.warnings, *hygiene_warnings, *audit_warnings]))[:12]
+
     if _contains_chinese(positive):
         issues.append(f"方向「{direction.title}」的 positive 仍包含中文字符，必须全部翻译为英文。")
     if _contains_chinese(negative):
         issues.append(f"方向「{direction.title}」的 negative 仍包含中文字符，必须全部翻译为英文。")
 
-    return direction.model_copy(update={"positive": positive, "negative": negative}), issues
+    return direction.model_copy(update={"positive": positive, "negative": negative, "warnings": merged_warnings}), issues
 
 
 def _moss_rules(payload: DirectionExplorationBaseRequest) -> str:
